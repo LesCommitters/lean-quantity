@@ -1151,9 +1151,43 @@ def fastDecimal (signedM : Int) (frac : Nat) : Decimal :=
       rw [Rat.divInt_eq_div, fastPow10Nat_eq frac h]; push_cast; rfl⟩
   else Decimal.make signedM (-(frac : Int))
 
+/-- Pack 1..8 UTF-8 bytes of `t[start..len]` into a zero-padded `UInt64` key (zero allocation). -/
+@[inline] def packShortSym (t : String) (start len : Nat) (_h : len ≤ t.utf8ByteSize) : UInt64 := Id.run do
+  let n := len - start
+  let mut k : UInt64 := 0
+  let mut idx : Nat := 0
+  while idx < n do
+    let p := start + idx
+    if hp : p < t.utf8ByteSize then
+      k := k ||| ((t.getUTF8Byte ⟨p⟩ hp).toUInt64 <<< (idx * 8).toUInt64)
+    idx := idx + 1
+  k
+
+@[inline] def shortSymSlot (key : UInt64) : Nat :=
+  ((key ^^^ (key >>> 7) ^^^ (key >>> 14) ^^^ (key >>> 21)) &&& 63).toNat
+
+/-- Precompute a 64-slot direct-mapped packed-`UInt64` short-symbol table for zero-alloc `readSimpleFast`. -/
+def Codec.shortSymTable (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') :
+    Array UInt64 × Array (Option (QUnit' × Option String)) := Id.run do
+  let mut keys : Array UInt64 := Array.replicate 64 0
+  let mut vals : Array (Option (QUnit' × Option String)) := Array.replicate 64 none
+  for (sym, u) in units.toList do
+    let len := sym.utf8ByteSize
+    if len ≥ 1 && len ≤ 8 && !(u.dimension.entries.any fun (_, e) => e.natAbs > n.read.maximumExponent) then
+      let hasOp := sym.any fun c => c == '/' || c == ' ' || c == '^' || c == '*' || c == '(' || c == ')' || c == '\t' || c == '\n' || c == '\r'
+      if !hasOp then
+        let pk := packShortSym sym 0 len (Nat.le_refl _)
+        let slot := shortSymSlot pk
+        if keys[slot]! == 0 then
+          keys := keys.set! slot pk
+          vals := vals.set! slot (some (u, v.kindOf? sym))
+  (keys, vals)
+
 /-- Zero-backtracking, zero-ByteArray-copy ASCII/UTF-8 fast path for `<sign><digits[.frac]> <symbol|a/b>`
-(exact agreement with `readTextWith`). Returns `none` to fall back to the full grammar parser. -/
-def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') (t : String) : Option Decoded := Id.run do
+(exact agreement with `readTextWith`). Uses the 64-slot packed-`UInt64` cache for 1..8 byte symbols
+(zero `String` allocation, zero `HashMap` lookup, zero `v.kindOf?` scan), falling back to `units` HashMap. -/
+def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') (t : String)
+    (shortKeys : Array UInt64 := #[]) (shortVals : Array (Option (QUnit' × Option String)) := #[]) : Option Decoded := Id.run do
   let len := t.utf8ByteSize
   if len == 0 || len > n.read.maximumLength then return none
   if n.decimal.val ≥ 128 || n.group.isSome || n.position == .before || n.negative == .parentheses ||
@@ -1219,6 +1253,15 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
     j := j + 1
   match slashPos with
   | none =>
+    if shortKeys.size == 64 && len - i ≤ 8 then
+      let pk := packShortSym t i len (Nat.le_refl _)
+      let slot := shortSymSlot pk
+      if hsk : slot < shortKeys.size then
+        if shortKeys[slot] == pk then
+          if hsv : slot < shortVals.size then
+            if let some (u, kind) := shortVals[slot] then
+              let q : Quantity u.dimension kind := (Quantity.make (fastDecimal signedM frac) ⟨u, rfl⟩).adopt
+              return some ⟨u.dimension, kind, q⟩
     let sym := String.Pos.Raw.extract t ⟨i⟩ ⟨len⟩
     match units.get? sym with
     | none => none
@@ -1240,10 +1283,11 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
     | _, _ => none
 
 def readTextWith (v : Vocabulary) (n : Notation) (exact folded : Std.HashMap String String)
-    (units : Std.HashMap String QUnit' := {}) (t : String) :
+    (units : Std.HashMap String QUnit' := {}) (t : String)
+    (shortKeys : Array UInt64 := #[]) (shortVals : Array (Option (QUnit' × Option String)) := #[]) :
     Except ReadReason Decoded := do
   if !units.isEmpty then
-    if let some d := readSimpleFast v n units t then return d
+    if let some d := readSimpleFast v n units t shortKeys shortVals then return d
   let s := t.toList.toArray
   if s.size > n.read.maximumLength then throw .range
   if s.any Reader.otherDigit then throw .digits
@@ -1746,6 +1790,8 @@ structure Compiled where
   baseNames : Std.HashMap (Dimension × Option String) String := Codec.baseNamesMap codec.vocabulary (Writer.names codec.vocabulary)
   fastBase : Std.HashMap (Dimension × Option String) String :=
     Codec.fastBaseMap codec.vocabulary codec.style codec.unitIndex (Codec.baseNamesMap codec.vocabulary (Writer.names codec.vocabulary))
+  shortKeys : Array UInt64 := (Codec.shortSymTable codec.vocabulary codec.style codec.unitIndex).1
+  shortVals : Array (Option (QUnit' × Option String)) := (Codec.shortSymTable codec.vocabulary codec.style codec.unitIndex).2
 
 /-- Compiles a codec: each symbol read by a hash lookup (in any case when the codec reads so), each unit's symbol
 written by one. -/
@@ -1754,7 +1800,8 @@ def Codec.compile (c : Codec) : Compiled :=
   let idx := c.unitIndex
   let bn := Codec.baseNamesMap c.vocabulary ns
   let fb := Codec.fastBaseMap c.vocabulary c.style idx bn
-  ⟨c, idx, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, ns, rfl, bn, fb⟩
+  let (sk, sv) := Codec.shortSymTable c.vocabulary c.style idx
+  ⟨c, idx, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, ns, rfl, bn, fb, sk, sv⟩
 
 def Compiled.encode (c : Compiled) (x : Quantity k κ) : Except WriteReason String := do
   if !c.fastBase.isEmpty then
@@ -1774,7 +1821,7 @@ def Compiled.encode (c : Compiled) (x : Quantity k κ) : Except WriteReason Stri
     c.codec.vocabulary false c.codec.style c.names c.exact c.folded c.units c.baseNames
 
 def Compiled.decode (c : Compiled) (text : String) : Except ReadReason Decoded :=
-  readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units text
+  readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units text c.shortKeys c.shortVals
 
 /-- **Reads a quantity of a dimension**: refused when the text is of another. -/
 def decodeAs (c : Codec) (k : Dimension) (text : String) : Except String (Quantity.AnyKind k) := do
