@@ -501,7 +501,7 @@ theorem basePowWithin_ok {s : LogScale k} {n : Int} {c : Decimal} (h : s.basePow
     simp only [show (-(-(m : Int))).toNat = m by omega] at hq hb
     have : (((s.base : Int) ^ m : Int) : Rat) = (s.base : Rat) ^ m := by push_cast; rfl
     rw [this] at hq hb
-    have h1 : (1 : Decimal).val = 1 := rfl
+    have h1 : (1 : Decimal).val = 1 := Decimal.val_one
     rw [h1] at hq; grind
 
 /-- A power of the base as a decimal: exact for a base of 2s and 5s, `nonTerminating` otherwise for a negative power;

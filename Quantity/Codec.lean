@@ -1081,7 +1081,7 @@ def Decoded.ofNoKind : (Σ k, Quantity k) → Decoded | ⟨k, q⟩ => ⟨k, none
 /-- A quantity of an exact amount in a unit: the amount as it is when it has a decimal, else its numerator in the
 unit divided by its denominator (`1/3 h` is one twenty minutes). -/
 def quantityOf (u : QUnit') (a : Rat) : Σ k, Quantity k :=
-  if h : IsDecimal a then ⟨u.dimension, Quantity.make ⟨a, h⟩ ⟨u, rfl⟩⟩ else
+  if h : IsDecimal a then ⟨u.dimension, Quantity.make (Decimal.ofRatExact a h) ⟨u, rfl⟩⟩ else
   have hd : (0 : Rat) < (a.den : Rat) := by exact_mod_cast a.den_pos
   let w : QUnit' := ⟨u.dimension, u.factor / a.den, by rw [Rat.div_def]; exact Rat.mul_pos u.pos (Rat.inv_pos.2 hd)⟩
   ⟨w.dimension, Quantity.make (Decimal.ofInt a.num) ⟨w, rfl⟩⟩
@@ -1233,169 +1233,9 @@ theorem pow10_ne_zero (frac : Nat) : 10 ^ frac ≠ 0 := by
   | zero => decide
   | succ n ih => rw [Nat.pow_succ]; omega
 
-/-- Fast `Decimal` construction from `(signedM, frac)` with `frac ≤ 18`, completely bypassing Euclidean `Nat.gcd`
-by stripping only factors of 5 when `signedM` is odd (all `.45`, `.25`, `.75`, `.47`, `.99`, etc.). -/
+/-- Fast `Decimal` construction from `(signedM, frac)`: O(1) canonical `(mantissa, -frac)` with zero `Rat` or GCD. -/
 def fastDecimal (signedM : Int) (frac : Nat) : Decimal :=
-  if frac == 0 then Decimal.ofInt signedM
-  else if signedM == 0 then Decimal.ofInt 0
-  else if h : frac < fastPow10Nat.size then
-    let m0 := signedM.natAbs
-    if h2 : m0 % 2 != 0 then
-      if h5 : m0 % 5 != 0 then
-        let d := fastPow10Nat[frac]
-        have hd : d = 10 ^ frac := fastPow10Nat_eq frac h
-        let r : Rat := {
-          num := signedM
-          den := d
-          den_nz := by rw [hd]; exact pow10_ne_zero frac
-          reduced := by
-            rw [hd]
-            have c2 := coprime_two_of_mod m0 (by simpa using h2)
-            have c5 := coprime_five_of_mod m0 (by simpa using h5)
-            have c10 : Nat.Coprime m0 10 := c2.mul_right c5
-            exact c10.pow_right frac
-        }
-        ⟨r, ⟨signedM, frac, by
-          rw [rat_eq_num_div_den r]; dsimp only [r]; rw [hd]; push_cast; rfl⟩⟩
-      else
-        let p5 := reduce5 m0 frac
-        let m1 := p5.1
-        let e5 := p5.2
-        have hspec := reduce5_spec m0 frac
-        have he5lt : e5 < fastPow5Nat.size := by
-          dsimp only [e5, p5]
-          have : fastPow10Nat.size = 19 := rfl
-          have : fastPow5Nat.size = 19 := rfl
-          have := hspec.2.1
-          omega
-        let d := (1 <<< frac) * fastPow5Nat[e5]
-        let snum : Int := if signedM < 0 then -(m1 : Int) else (m1 : Int)
-        have h5eq : fastPow5Nat[e5] = 5 ^ e5 := fastPow5Nat_eq e5 he5lt
-        let r : Rat := {
-          num := snum
-          den := d
-          den_nz := by
-            have hsh : 1 <<< frac = 2 ^ frac := by simp [Nat.shiftLeft_eq]
-            dsimp only [d]; rw [hsh, h5eq]; exact Nat.mul_ne_zero (pow2_ne_zero frac) (pow5_ne_zero e5)
-          reduced := by
-            have hsh : 1 <<< frac = 2 ^ frac := by simp [Nat.shiftLeft_eq]
-            have hsn : snum.natAbs = m1 := by dsimp only [snum]; split <;> simp
-            dsimp only [d]; rw [hsn, hsh, h5eq]
-            have hm1_odd : m1 % 2 ≠ 0 := by
-              intro hev
-              have hmul : (m1 * 5 ^ (frac - e5)) % 2 = 0 := by rw [Nat.mul_mod, hev]; simp
-              rw [hspec.1] at hmul; exact (by simpa using h2 : m0 % 2 ≠ 0) hmul
-            have c2 : Nat.Coprime m1 (2 ^ frac) := (coprime_two_of_mod m1 hm1_odd).pow_right frac
-            have c5 : Nat.Coprime m1 (5 ^ e5) := match hspec.2.2 with
-              | Or.inl he0 => by dsimp only [e5, p5]; rw [he0]; simp [Nat.Coprime]
-              | Or.inr hm5 => (coprime_five_of_mod m1 hm5).pow_right e5
-            exact c2.mul_right c5
-        }
-        ⟨r, ⟨signedM, frac, by
-          rw [rat_eq_num_div_den r]; dsimp only [r, d, snum]
-          have hsh : 1 <<< frac = 2 ^ frac := by simp [Nat.shiftLeft_eq]
-          rw [hsh, h5eq]
-          have h10nat : 10 ^ frac = 2 ^ frac * (5 ^ e5 * 5 ^ (frac - e5)) := by
-            rw [← Nat.pow_add, Nat.add_sub_of_le hspec.2.1, ← Nat.mul_pow]
-          have h10 : (10 : Rat) ^ frac = (2 : Rat) ^ frac * ((5 : Rat) ^ e5 * (5 : Rat) ^ (frac - e5)) := by
-            have := congrArg (fun x : Nat => (x : Rat)) h10nat; push_cast at this; exact this
-          have hm : (m0 : Rat) = (m1 : Rat) * (5 : Rat) ^ (frac - e5) := by
-            have := congrArg (fun x : Nat => (x : Rat)) hspec.1.symm; push_cast at this; exact this
-          have h5ne : (5 : Rat) ^ (frac - e5) ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
-          have h2ne : (2 : Rat) ^ frac ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
-          have h5ene : (5 : Rat) ^ e5 ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
-          rw [h10]
-          split
-          · rename_i hneg
-            have hs : (signedM : Rat) = -(m0 : Rat) := by
-              have : signedM = -(m0 : Int) := by dsimp only [m0]; omega
-              rw [this]; push_cast; rfl
-            rw [hs, hm]; push_cast; grind
-          · rename_i hpos
-            have hs : (signedM : Rat) = (m0 : Rat) := by
-              have : signedM = (m0 : Int) := by dsimp only [m0]; omega
-              rw [this]; push_cast; rfl
-            rw [hs, hm]; push_cast; grind⟩⟩
-    else
-      let p2 := reduce2 m0 frac
-      let m1 := p2.1
-      let e2 := p2.2
-      let p5 := reduce5 m1 frac
-      let m2 := p5.1
-      let e5 := p5.2
-      have hs2 := reduce2_spec m0 frac
-      have hs5 := reduce5_spec m1 frac
-      have he5lt : e5 < fastPow5Nat.size := by
-        dsimp only [e5, p5]
-        have : fastPow10Nat.size = 19 := rfl
-        have : fastPow5Nat.size = 19 := rfl
-        have := hs5.2.1
-        omega
-      let d := (1 <<< e2) * fastPow5Nat[e5]
-      let snum : Int := if signedM < 0 then -(m2 : Int) else (m2 : Int)
-      have h5eq : fastPow5Nat[e5] = 5 ^ e5 := fastPow5Nat_eq e5 he5lt
-      let r : Rat := {
-        num := snum
-        den := d
-        den_nz := by
-          have hsh : 1 <<< e2 = 2 ^ e2 := by simp [Nat.shiftLeft_eq]
-          dsimp only [d]; rw [hsh, h5eq]; exact Nat.mul_ne_zero (pow2_ne_zero e2) (pow5_ne_zero e5)
-        reduced := by
-          have hsh : 1 <<< e2 = 2 ^ e2 := by simp [Nat.shiftLeft_eq]
-          have hsn : snum.natAbs = m2 := by dsimp only [snum]; split <;> simp
-          dsimp only [d]; rw [hsn, hsh, h5eq]
-          have c2 : Nat.Coprime m2 (2 ^ e2) := match hs2.2.2 with
-            | Or.inl he0 => by dsimp only [e2, p2]; rw [he0]; simp [Nat.Coprime]
-            | Or.inr hm1_odd =>
-              have hm2_odd : m2 % 2 ≠ 0 := by
-                intro hev
-                have hmul : (m2 * 5 ^ (frac - e5)) % 2 = 0 := by rw [Nat.mul_mod, hev]; simp
-                rw [hs5.1] at hmul; exact hm1_odd hmul
-              (coprime_two_of_mod m2 hm2_odd).pow_right e2
-          have c5 : Nat.Coprime m2 (5 ^ e5) := match hs5.2.2 with
-            | Or.inl he0 => by dsimp only [e5, p5]; rw [he0]; simp [Nat.Coprime]
-            | Or.inr hm5 => (coprime_five_of_mod m2 hm5).pow_right e5
-          exact c2.mul_right c5
-      }
-      ⟨r, ⟨signedM, frac, by
-        rw [rat_eq_num_div_den r]; dsimp only [r, d, snum]
-        have hsh : 1 <<< e2 = 2 ^ e2 := by simp [Nat.shiftLeft_eq]
-        rw [hsh, h5eq]
-        have h10nat : 10 ^ frac = (2 ^ e2 * 5 ^ e5) * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by
-          have h2p : 2 ^ e2 * 2 ^ (frac - e2) = 2 ^ frac := by rw [← Nat.pow_add, Nat.add_sub_of_le hs2.2.1]
-          have h5p : 5 ^ e5 * 5 ^ (frac - e5) = 5 ^ frac := by rw [← Nat.pow_add, Nat.add_sub_of_le hs5.2.1]
-          calc 10 ^ frac = (2 * 5) ^ frac := rfl
-            _ = 2 ^ frac * 5 ^ frac := Nat.mul_pow 2 5 frac
-            _ = (2 ^ e2 * 2 ^ (frac - e2)) * (5 ^ e5 * 5 ^ (frac - e5)) := by rw [h2p, h5p]
-            _ = (2 ^ e2 * 5 ^ e5) * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by grind
-        have h10 : (10 : Rat) ^ frac = ((2 : Rat) ^ e2 * (5 : Rat) ^ e5) * ((2 : Rat) ^ (frac - e2) * (5 : Rat) ^ (frac - e5)) := by
-          have := congrArg (fun x : Nat => (x : Rat)) h10nat; push_cast at this; exact this
-        have hmnat : m0 = m2 * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by
-          have h1 := hs2.1
-          have h2 := hs5.1
-          calc m0 = m1 * 2 ^ (frac - e2) := h1.symm
-            _ = (m2 * 5 ^ (frac - e5)) * 2 ^ (frac - e2) := by rw [h2]
-            _ = m2 * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by
-              rw [Nat.mul_assoc, Nat.mul_comm (5 ^ (frac - e5))]
-        have hm : (m0 : Rat) = (m2 : Rat) * ((2 : Rat) ^ (frac - e2) * (5 : Rat) ^ (frac - e5)) := by
-          have := congrArg (fun x : Nat => (x : Rat)) hmnat; push_cast at this; exact this
-        have h2ne : (2 : Rat) ^ e2 ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
-        have h5ne : (5 : Rat) ^ e5 ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
-        have h2rne : (2 : Rat) ^ (frac - e2) ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
-        have h5rne : (5 : Rat) ^ (frac - e5) ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
-        rw [h10]
-        split
-        · rename_i hneg
-          have hs : (signedM : Rat) = -(m0 : Rat) := by
-            have : signedM = -(m0 : Int) := by dsimp only [m0]; omega
-            rw [this]; push_cast; rfl
-          rw [hs, hm]; push_cast; grind
-        · rename_i hpos
-          have hs : (signedM : Rat) = (m0 : Rat) := by
-            have : signedM = (m0 : Int) := by dsimp only [m0]; omega
-            rw [this]; push_cast; rfl
-          rw [hs, hm]; push_cast; grind⟩⟩
-  else Decimal.make signedM (-(frac : Int))
+  Decimal.make signedM (-(frac : Int))
 
 /-- Tail-recursive ASCII digit scanner: compiles to an unboxed loop with zero state-monad tuple boxing. -/
 def scanDigitsLoop (t : String) (len : Nat) (i : Nat) (mant : Nat) : Nat × Nat :=
@@ -2057,8 +1897,27 @@ def Codec.compile (c : Codec) : Compiled :=
 def Compiled.encode (c : Compiled) (x : Quantity k κ) : Except WriteReason String := do
   if !c.fastBase.isEmpty then
     if let some sym := c.fastBase.get? (x.unit.dimension, x.kind) then
-      let a : Rat := if x.unit.factor == 1 then x.amount.val else x.value
       let maxLen := c.codec.style.read.maximumLength
+      -- Zero-Rat fast path directly from canonical Decimal (mantissa, exp) when unit is base (factor == 1)
+      if x.unit.factor == 1 && c.codec.style.group.isNone && c.codec.style.decimal == '.' then
+        let m := x.amount.mantissa
+        let e := x.amount.exp
+        if e == 0 then
+          let text := s!"{m} {sym}"
+          if text.length ≤ maxLen then return text
+        else if e == -1 then
+          let am := m.natAbs
+          let text := if m < 0 then s!"-{am / 10}.{am % 10} {sym}" else s!"{am / 10}.{am % 10} {sym}"
+          if text.length ≤ maxLen then return text
+        else if e == -2 then
+          let am := m.natAbs
+          let f := am % 100
+          let text := if m < 0 then
+              (if f < 10 then s!"-{am / 100}.0{f} {sym}" else s!"-{am / 100}.{f} {sym}")
+            else
+              (if f < 10 then s!"{am / 100}.0{f} {sym}" else s!"{am / 100}.{f} {sym}")
+          if text.length ≤ maxLen then return text
+      let a : Rat := if x.unit.factor == 1 then x.amount.val else x.value
       if a.den == 1 then
         let text := s!"{a.num} {sym}"
         if text.length ≤ maxLen then return text

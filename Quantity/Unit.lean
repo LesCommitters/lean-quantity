@@ -143,7 +143,7 @@ def QUnit'.print (u : QUnit') : String :=
   | some 0 => u.dimension.print
   | some s => s!"{u.dimension.print}×10^{s}"
   | none =>
-    if h : IsDecimal u.factor then s!"{u.dimension.print}×{Decimal.toText ⟨u.factor, h⟩}"
+    if h : IsDecimal u.factor then s!"{u.dimension.print}×{Decimal.toText (Decimal.ofRatExact u.factor h)}"
     else s!"{u.dimension.print}×{u.factor.num}/{u.factor.den}"
 
 instance : ToString QUnit' := ⟨QUnit'.print⟩

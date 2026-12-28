@@ -66,14 +66,14 @@ theorem split_isDecimal (q : Rat) : IsDecimal ((q.num : Rat) / (twosFives q.den 
 `t` the twos and fives of `d`. The factor is `1` when `q` is a decimal (`split_val`, `split_decimal`): an exact
 quotient or power keeps its unit, and another carries in its unit what has no finite decimal. -/
 def split (q : Rat) : Decimal × {f : Rat // 0 < f} :=
-  (⟨(q.num : Rat) / (twosFives q.den : Rat), split_isDecimal q⟩,
+  (Decimal.ofRatExact ((q.num : Rat) / (twosFives q.den : Rat)) (split_isDecimal q),
    ⟨(twosFives q.den : Rat) / (q.den : Rat), by
       have h1 : (0 : Rat) < (twosFives q.den : Rat) := by exact_mod_cast twosFives_pos q.den_pos
       have h2 : (0 : Rat) < (q.den : Rat) := by exact_mod_cast q.den_pos
       rw [Rat.div_def]; exact Rat.mul_pos h1 (Rat.inv_pos.2 h2)⟩)
 
 theorem split_val (q : Rat) : (split q).1.val * (split q).2.1 = q := by
-  simp only [split]
+  simp only [split, Decimal.val_ofRatExact]
   have h1 := twosFives_cast_ne q.den q.den_pos
   have h2 := rat_den_ne q
   have hq := rat_eq_num_div_den q
@@ -148,13 +148,13 @@ def qunit (q : Quantity k κ) : QUnit k := ⟨q.unit, q.dimension_eq⟩
 /-- **A quantity of a value in a unit**, when the value has a decimal amount there (proved by `h`). -/
 def ofValue (u : QUnit k) (v : Rat) (h : IsDecimal (v / u.1.factor)) : Quantity k κ :=
   if h1 : u.1.factor = 1 then
-    (make ⟨v, by
+    (make (Decimal.ofRatExact v (by
       rw [h1] at h
       have hv : v / 1 = v := by grind
       rw [hv] at h
-      exact h⟩ u).adopt
+      exact h)) u).adopt
   else
-    (make ⟨v / u.1.factor, h⟩ u).adopt
+    (make (Decimal.ofRatExact (v / u.1.factor) h) u).adopt
 
 @[simp] theorem unit_ofValue (u : QUnit k) (v : Rat) (h) : (ofValue u v h : Quantity k κ).unit = u.1 := by
   unfold ofValue; split <;> simp
@@ -196,8 +196,8 @@ def AnyKind.join (xs : List (AnyKind k)) : Option (Σ κ : Option String, List (
   have := Rat.ne_of_gt u.1.pos
   unfold ofValue
   split
-  · rename_i h1; simp only [value_adopt, value_make, h1, Rat.mul_one]
-  · simp only [value_adopt, value_make]; grind
+  · rename_i h1; simp only [value_adopt, value_make, h1, Rat.mul_one, Decimal.val_ofRatExact]
+  · simp only [value_adopt, value_make, Decimal.val_ofRatExact]; grind
 
 /-- An amount times a decimal factor ratio is a decimal. -/
 theorem isDecimal_in (q : Quantity k κ) (u : QUnit k) (h : IsDecimal (q.unit.factor / u.1.factor)) :
@@ -283,20 +283,23 @@ theorem clamp_between {x lo hi r : Quantity k κ} (h : clamp x lo hi = .ok r) : 
 
 /-- **Exact conversion** into a unit of the dimension: `nonTerminating` when the amount there has no finite decimal. -/
 def convert (q : Quantity k κ) (u : QUnit k) : Outcome (Quantity k κ) :=
-  if hEq : q.unit.factor = u.1.factor then
+  if q.unit.factor = u.1.factor then
     .ok (make q.amount u).adopt
-  else if h1 : u.1.factor = 1 then
-    if hDec : q.unit.factor.den = 1 then
-      .ok (make ⟨q.amount.val * q.unit.factor, q.amount.isDecimal.mul (by
-        have heq := rat_eq_num_div_den q.unit.factor
-        have hf : q.unit.factor = (q.unit.factor.num : Rat) := by rw [hDec] at heq; grind
-        rw [hf]; exact IsDecimal.int q.unit.factor.num)⟩ u).adopt
+  else if u.1.factor = 1 then
+    if q.unit.factor.den = 1 then
+      let f := q.unit.factor.num
+      let amt := if f = 1000 then q.amount.scalePow10 3
+        else if f = 100 then q.amount.scalePow10 2
+        else if f = 10 then q.amount.scalePow10 1
+        else if f = 1000000 then q.amount.scalePow10 6
+        else q.amount * Decimal.ofInt f
+      .ok (make amt u).adopt
     else
       let r := q.value
-      if h : IsDecimal r then .ok (make ⟨r, h⟩ u).adopt else .error .nonTerminating
+      if h : IsDecimal r then .ok (make (Decimal.ofRatExact r h) u).adopt else .error .nonTerminating
   else
     let r := q.value / u.1.factor
-    if h : IsDecimal r then .ok (make ⟨r, h⟩ u).adopt else .error .nonTerminating
+    if h : IsDecimal r then .ok (make (Decimal.ofRatExact r h) u).adopt else .error .nonTerminating
 
 theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok r) : r.value = q.value ∧ r.unit = u.1 := by
   unfold convert at h
@@ -306,8 +309,21 @@ theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok
   · split at h
     · rename_i h1
       split at h
-      · simp only [Except.ok.injEq] at h; subst h
-        exact ⟨by simp [value, h1], by simp⟩
+      · rename_i hDec
+        simp only [Except.ok.injEq] at h; subst h
+        have heq := rat_eq_num_div_den q.unit.factor
+        have hf : q.unit.factor = (q.unit.factor.num : Rat) := by rw [hDec] at heq; grind
+        refine ⟨?_, by simp⟩
+        simp only [value, adopt_amount, adopt_unit, make_amount, make_unit, h1, Rat.mul_one]
+        split
+        · rename_i h1000; rw [Decimal.val_scalePow10, hf, h1000]; rfl
+        · split
+          · rename_i h100; rw [Decimal.val_scalePow10, hf, h100]; rfl
+          · split
+            · rename_i h10; rw [Decimal.val_scalePow10, hf, h10]; rfl
+            · split
+              · rename_i h1e6; rw [Decimal.val_scalePow10, hf, h1e6]; rfl
+              · rw [Decimal.val_mul, Decimal.val_ofInt, ← hf]
       · dsimp only at h; split at h
         · simp only [Except.ok.injEq] at h; subst h; exact ⟨by simp [value, h1], by simp⟩
         · simp at h
@@ -580,7 +596,7 @@ theorem powWithin_value {x : Quantity k κ} {n : Int} {r} (h : x.powWithin n = .
   split at h
   · rename_i m
     simp only [Except.ok.injEq] at h; subst h
-    show (x.amount.val ^ m) * (x.unit.factor ^ ((m : Nat) : Int)) = (x.amount.val * x.unit.factor) ^ (Int.ofNat m)
+    simp only [value, make_amount, make_unit, Decimal.val_npow, QUnit'.pow]
     rw [Int.ofNat_eq_natCast, Rat.zpow_natCast, Rat.zpow_natCast, rat_mul_pow]
   · rename_i m
     split at h
@@ -688,11 +704,11 @@ def ratio (x y : Quantity k κ) : Outcome Decimal :=
   if y.value = 0 then .error .divisionByZero else Decimal.ofRat (x.value / y.value)
 
 theorem ratio_value {x y : Quantity k κ} {r} (h : ratio x y = .ok r) : r.val * y.value = x.value := by
-  unfold ratio Decimal.ofRat at h; split at h
+  unfold ratio at h; split at h
   · simp at h
-  · rename_i hy; split at h
-    · simp only [Except.ok.injEq] at h; subst h; simp only; grind
-    · simp at h
+  · rename_i hy
+    have hr := Decimal.ofRat_ok_val h
+    rw [hr]; grind
 
 /-- A ratio rounded to `scale` decimals. -/
 def ratioRounded (x y : Quantity k κ) (scale : Nat) (mode : RoundingMode) : Outcome Decimal :=

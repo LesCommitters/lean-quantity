@@ -250,39 +250,298 @@ instance (r : Rat) : Decidable (IsDecimal r) :=
   else
     decidable_of_iff ((strip25 r.den).2.2 = 1) (isDecimal_iff_strip25 r).symm
 
-/-- **An exact decimal amount.** Equal amounts are equal values (`1.50` is `1.5`). -/
+/-- Strip trailing base-10 zeros from `m`, incrementing `e` for each factor of 10 removed. -/
+def stripZeros (m : Int) (e : Int) : Int × Int :=
+  if h : m ≠ 0 ∧ m % 10 = 0 then
+    stripZeros (m / 10) (e + 1)
+  else
+    (m, e)
+termination_by m.natAbs
+decreasing_by
+  have : m = 10 * (m / 10) := by omega
+  have : m.natAbs = 10 * (m / 10).natAbs := by omega
+  have : m.natAbs ≠ 0 := Int.natAbs_ne_zero.mpr h.1
+  omega
+
+theorem ten_zpow_add (a b : Int) : (10 : Rat) ^ (a + b) = (10 : Rat) ^ a * (10 : Rat) ^ b :=
+  Rat.zpow_add (show (10 : Rat) ≠ 0 by decide) a b
+
+theorem ten_zpow_ne (e : Int) : (10 : Rat) ^ e ≠ 0 :=
+  Rat.ne_of_gt (Rat.zpow_pos (show (0 : Rat) < 10 by decide))
+
+theorem ten_zpow_mul_nat (e : Int) : ∀ n : Nat, ((10 : Rat) ^ e) ^ n = (10 : Rat) ^ (e * (n : Int))
+  | 0 => by simp
+  | n + 1 => by
+    rw [Rat.pow_succ, ten_zpow_mul_nat e n, ← ten_zpow_add]
+    congr 1; push_cast; grind
+
+theorem stripZeros_spec (m e : Int) :
+    ((stripZeros m e).1 : Rat) * (10 : Rat) ^ (stripZeros m e).2 = (m : Rat) * (10 : Rat) ^ e ∧
+    (m ≠ 0 → (stripZeros m e).1 ≠ 0) ∧
+    ((stripZeros m e).1 ≠ 0 → (stripZeros m e).1 % 10 ≠ 0) := by
+  induction hn : m.natAbs using Nat.strongRecOn generalizing m e with
+  | _ k ih =>
+    rw [stripZeros]
+    split
+    · rename_i h
+      have hdiv : m = 10 * (m / 10) := by omega
+      have hlt : (m / 10).natAbs < k := by
+        have : m.natAbs = 10 * (m / 10).natAbs := by omega
+        have : m.natAbs ≠ 0 := Int.natAbs_ne_zero.mpr h.1
+        omega
+      obtain ⟨hval, hne, hmod⟩ := ih (m / 10).natAbs hlt (m / 10) (e + 1) rfl
+      have hne' : m / 10 ≠ 0 := by omega
+      refine ⟨?_, fun _ => hne hne', hmod⟩
+      rw [hval, ten_zpow_add, Rat.zpow_one]
+      have hm : (m : Rat) = ((m / 10 : Int) : Rat) * 10 := by
+        have := congrArg (fun x : Int => (x : Rat)) hdiv
+        push_cast at this; grind
+      rw [hm]; grind
+    · rename_i h
+      refine ⟨rfl, fun hm => hm, fun hm hmod => h ⟨hm, hmod⟩⟩
+
+/-- **An exact decimal amount.** Canonical `(mantissa, exp)` representation (`mantissa * 10^exp`):
+zero is `(0, 0)` and non-zero has no trailing base-10 zeros (`mantissa % 10 ≠ 0`).
+Equal amounts are equal values (`1.50` is `1.5`), with zero-GCD arithmetic. -/
 structure Decimal where
-  val : Rat
-  isDecimal : IsDecimal val
+  mantissa : Int
+  exp : Int
+  zero_exp : mantissa = 0 → exp = 0
+  no_trailing_zero : mantissa ≠ 0 → mantissa % 10 ≠ 0
 
 namespace Decimal
 
-@[ext] theorem ext {a b : Decimal} (h : a.val = b.val) : a = b := by cases a; cases b; simp at h; subst h; rfl
+/-- The exact rational value `mantissa * 10^exp`. -/
+def val (d : Decimal) : Rat := (d.mantissa : Rat) * (10 : Rat) ^ d.exp
+
+theorem isDecimal (d : Decimal) : IsDecimal d.val :=
+  (IsDecimal.int d.mantissa).mul (IsDecimal.ten_zpow d.exp)
+
+private theorem ten_pow_dvd_of_rat_eq {a b : Int} {n : Nat}
+    (h : (a : Rat) * (10 : Rat) ^ n = (b : Rat)) : (a * (10 ^ n : Nat) : Int) = b := by
+  have hcast : ((a * (10 ^ n : Nat) : Int) : Rat) = (b : Rat) := by
+    push_cast; exact h
+  exact Rat.intCast_inj.mp hcast
+
+private theorem rat_zero_of_mul_ten_zpow {m e : Int} (h : (m : Rat) * (10 : Rat) ^ e = 0) : m = 0 := by
+  have h10 := ten_zpow_ne e
+  have hm : (m : Rat) = 0 := by grind
+  exact Rat.intCast_inj.mp hm
+
+@[ext] theorem ext {a b : Decimal} (h : a.val = b.val) : a = b := by
+  cases a with | mk am ae az ant =>
+  cases b with | mk bm be bz bnt =>
+  simp only [val] at h
+  by_cases ha0 : am = 0
+  · subst ha0
+    have hae := az rfl
+    subst hae
+    have hb0 : bm = 0 := by
+      have h0 : (bm : Rat) * (10 : Rat) ^ be = 0 := by rw [← h]; push_cast; grind
+      exact rat_zero_of_mul_ten_zpow h0
+    subst hb0
+    have hbe := bz rfl
+    subst hbe
+    rfl
+  · have hb0 : bm ≠ 0 := by
+      intro hbm; subst hbm
+      have h0 : (am : Rat) * (10 : Rat) ^ ae = 0 := by rw [h]; push_cast; grind
+      exact ha0 (rat_zero_of_mul_ten_zpow h0)
+    have hexp : ae = be := by
+      if hne : ae = be then exact hne
+      else
+        rcases Int.lt_or_gt_of_ne hne with hlt | hgt
+        · let d := (be - ae).toNat
+          have hbe_eq : be = ae + (d : Int) := by omega
+          rw [hbe_eq, ten_zpow_add, Rat.zpow_natCast] at h
+          have h10 := ten_zpow_ne ae
+          have heq : (bm : Rat) * (10 : Rat) ^ d = (am : Rat) := by grind
+          have hint := ten_pow_dvd_of_rat_eq heq
+          have hdvd : am % 10 = 0 := by
+            rw [← hint]
+            obtain ⟨k, hk⟩ : ∃ k, d = k + 1 := ⟨d - 1, by omega⟩
+            rw [hk, Nat.pow_succ]; push_cast; rw [← Int.mul_assoc]; exact Int.mul_emod_left _ 10
+          exact absurd hdvd (ant ha0)
+        · let d := (ae - be).toNat
+          have hae_eq : ae = be + (d : Int) := by omega
+          rw [hae_eq, ten_zpow_add, Rat.zpow_natCast] at h
+          have h10 := ten_zpow_ne be
+          have heq : (am : Rat) * (10 : Rat) ^ d = (bm : Rat) := by grind
+          have hint := ten_pow_dvd_of_rat_eq heq
+          have hdvd : bm % 10 = 0 := by
+            rw [← hint]
+            obtain ⟨k, hk⟩ : ∃ k, d = k + 1 := ⟨d - 1, by omega⟩
+            rw [hk, Nat.pow_succ]; push_cast; rw [← Int.mul_assoc]; exact Int.mul_emod_left _ 10
+          exact absurd hdvd (bnt hb0)
+    subst hexp
+    have h10 := ten_zpow_ne ae
+    have hm : am = bm := Rat.intCast_inj.mp (by grind)
+    subst hm
+    rfl
 
 instance : DecidableEq Decimal := fun a b =>
-  if h : a.val = b.val then isTrue (ext h) else isFalse fun e => h (e ▸ rfl)
+  if h : a.mantissa = b.mantissa ∧ a.exp = b.exp then
+    isTrue (by cases a; cases b; simp at h; obtain ⟨h1, h2⟩ := h; subst h1 h2; rfl)
+  else
+    isFalse fun e => h ⟨e ▸ rfl, e ▸ rfl⟩
 
-instance : Hashable Decimal := ⟨fun d => mixHash (hash d.val.num) (hash d.val.den)⟩
+instance : Hashable Decimal := ⟨fun d => mixHash (hash d.mantissa) (hash d.exp)⟩
 
-def ofInt (n : Int) : Decimal := ⟨n, IsDecimal.int n⟩
+/-- Construct a canonical `Decimal` from `(m, e)` by stripping trailing base-10 zeros. -/
+def normalize (m : Int) (e : Int) : Decimal :=
+  if hm : m = 0 then
+    ⟨0, 0, fun _ => rfl, fun h => absurd rfl h⟩
+  else
+    let p := stripZeros m e
+    ⟨p.1, p.2,
+     fun hp => absurd hp ((stripZeros_spec m e).2.1 hm),
+     (stripZeros_spec m e).2.2⟩
+
+theorem val_normalize (m e : Int) : (normalize m e).val = (m : Rat) * (10 : Rat) ^ e := by
+  unfold normalize
+  split
+  · rename_i hm; subst hm; simp only [val]; push_cast; grind
+  · exact (stripZeros_spec m e).1
+
+def ofInt (n : Int) : Decimal := normalize n 0
 instance : OfNat Decimal n := ⟨ofInt n⟩
 instance : IntCast Decimal := ⟨ofInt⟩
+
 /-- `m × 10^e`: the decimal of digits and a power of ten. Zero is zero at every exponent: no power of ten is
 computed for it. -/
-def make (m : Int) (e : Int) : Decimal :=
-  if m = 0 then ofInt 0 else ⟨m * (10 : Rat) ^ e, (IsDecimal.int m).mul (IsDecimal.ten_zpow e)⟩
+def make (m : Int) (e : Int) : Decimal := normalize m e
 
 /-- `make`'s value, whatever the guard: `m × 10^e`. -/
-theorem val_make (m e : Int) : (make m e).val = m * (10 : Rat) ^ e := by
-  unfold make; split <;> simp_all [ofInt]
-/-- A rational as a decimal: `nonTerminating` when it has no finite decimal form. -/
-def ofRat (r : Rat) : Outcome Decimal := if h : IsDecimal r then .ok ⟨r, h⟩ else .error .nonTerminating
+theorem val_make (m e : Int) : (make m e).val = m * (10 : Rat) ^ e := val_normalize m e
 
-def add (a b : Decimal) : Decimal := ⟨a.val + b.val, a.isDecimal.add b.isDecimal⟩
-def neg (a : Decimal) : Decimal := ⟨-a.val, a.isDecimal.neg⟩
-def sub (a b : Decimal) : Decimal := ⟨a.val - b.val, a.isDecimal.sub b.isDecimal⟩
-def mul (a b : Decimal) : Decimal := ⟨a.val * b.val, a.isDecimal.mul b.isDecimal⟩
-def npow (a : Decimal) (n : Nat) : Decimal := ⟨a.val ^ n, a.isDecimal.pow n⟩
+/-- Multiply by `10^shift` in O(1) without division or trailing-zero stripping (already canonical). -/
+def scalePow10 (d : Decimal) (shift : Int) : Decimal :=
+  if h : d.mantissa = 0 then
+    ⟨0, 0, fun _ => rfl, fun h0 => absurd rfl h0⟩
+  else
+    ⟨d.mantissa, d.exp + shift, fun h0 => absurd h0 h, d.no_trailing_zero⟩
+
+@[simp] theorem val_scalePow10 (d : Decimal) (shift : Int) :
+    (d.scalePow10 shift).val = d.val * (10 : Rat) ^ shift := by
+  unfold scalePow10
+  split
+  · rename_i h; simp only [val, h]; push_cast; grind
+  · simp only [val, ten_zpow_add]; grind
+
+/-- Exact constructor from a rational already known to satisfy `IsDecimal r`. -/
+def ofRatExact (r : Rat) (h : IsDecimal r) : Decimal :=
+  if r.den = 1 then
+    normalize r.num 0
+  else
+    match hd : decimalForm? r with
+    | some (m, n) => normalize m (-(n : Int))
+    | none => absurd h (decimalForm?_none hd)
+
+@[simp] theorem val_ofRatExact (r : Rat) (h : IsDecimal r) : (ofRatExact r h).val = r := by
+  unfold ofRatExact
+  split
+  · rename_i h1
+    rw [val_normalize, Rat.zpow_zero, Rat.mul_one]
+    have hr : r = (r.num : Rat) / (r.den : Rat) := by
+      conv => lhs; rw [← Rat.num_divInt_den r]
+      rw [Rat.divInt_eq_div]; rfl
+    rw [h1] at hr; push_cast at hr; grind
+  · split
+    · rename_i m n hd
+      rw [val_normalize, Rat.zpow_neg, Rat.zpow_natCast, decimalForm?_some hd]
+      rw [Rat.div_def]
+    · rename_i hd
+      exact absurd h (decimalForm?_none hd)
+
+/-- A rational as a decimal: `nonTerminating` when it has no finite decimal form. -/
+def ofRat (r : Rat) : Outcome Decimal :=
+  if r.den = 1 then
+    .ok (normalize r.num 0)
+  else
+    match decimalForm? r with
+    | some (m, n) => .ok (normalize m (-(n : Int)))
+    | none => .error .nonTerminating
+
+theorem ofRat_ok_val {r : Rat} {d : Decimal} (h : ofRat r = .ok d) : d.val = r := by
+  unfold ofRat at h
+  split at h
+  · rename_i h1
+    simp only [Except.ok.injEq] at h; subst h
+    rw [val_normalize, Rat.zpow_zero, Rat.mul_one]
+    have hr : r = (r.num : Rat) / (r.den : Rat) := by
+      conv => lhs; rw [← Rat.num_divInt_den r]
+      rw [Rat.divInt_eq_div]; rfl
+    rw [h1] at hr; push_cast at hr; grind
+  · split at h
+    · rename_i m n hd
+      simp only [Except.ok.injEq] at h; subst h
+      rw [val_normalize, Rat.zpow_neg, Rat.zpow_natCast, decimalForm?_some hd, Rat.div_def]
+    · simp at h
+
+theorem ofRat_eq_error_iff (r : Rat) : ofRat r = .error .nonTerminating ↔ ¬ IsDecimal r := by
+  unfold ofRat
+  split
+  · rename_i h1
+    constructor
+    · intro h; simp at h
+    · intro hnd; exfalso; apply hnd
+      have hr : r = (r.num : Rat) / (r.den : Rat) := by
+        conv => lhs; rw [← Rat.num_divInt_den r]
+        rw [Rat.divInt_eq_div]; rfl
+      rw [h1] at hr; push_cast at hr
+      have : r = (r.num : Rat) := by grind
+      rw [this]; exact IsDecimal.int r.num
+  · split
+    · rename_i m n hd
+      constructor
+      · intro h; simp at h
+      · intro hnd; exact absurd ⟨m, n, decimalForm?_some hd⟩ hnd
+    · rename_i hd
+      exact ⟨fun _ => decimalForm?_none hd, fun _ => rfl⟩
+
+/-- Fast power of 10 in `Int` (avoids Rat arithmetic on add/sub). -/
+def intPow10 (n : Nat) : Int := ((10 ^ n : Nat) : Int)
+
+/-- Zero-GCD exact decimal addition. -/
+def add (a b : Decimal) : Decimal :=
+  if a.exp = b.exp then
+    normalize (a.mantissa + b.mantissa) a.exp
+  else if a.mantissa = 0 then
+    b
+  else if b.mantissa = 0 then
+    a
+  else if a.exp > b.exp then
+    normalize (a.mantissa * intPow10 (a.exp - b.exp).toNat + b.mantissa) b.exp
+  else
+    normalize (a.mantissa + b.mantissa * intPow10 (b.exp - a.exp).toNat) a.exp
+
+def neg (a : Decimal) : Decimal :=
+  ⟨-a.mantissa, a.exp,
+   fun h => a.zero_exp (by omega),
+   fun h hmod => a.no_trailing_zero (by omega) (by omega)⟩
+
+/-- Zero-GCD exact decimal subtraction. -/
+def sub (a b : Decimal) : Decimal :=
+  if a.exp = b.exp then
+    normalize (a.mantissa - b.mantissa) a.exp
+  else
+    add a (neg b)
+
+/-- Zero-GCD exact decimal multiplication. -/
+def mul (a b : Decimal) : Decimal :=
+  if a.mantissa = 0 || b.mantissa = 0 then
+    ⟨0, 0, fun _ => rfl, fun h => absurd rfl h⟩
+  else
+    normalize (a.mantissa * b.mantissa) (a.exp + b.exp)
+
+def npow (a : Decimal) (n : Nat) : Decimal :=
+  if n = 0 then
+    ⟨1, 0, fun h => absurd h (by decide), fun _ => by decide⟩
+  else if a.mantissa = 0 then
+    ⟨0, 0, fun _ => rfl, fun h => absurd rfl h⟩
+  else
+    normalize (a.mantissa ^ n) (a.exp * (n : Int))
+
 instance : Add Decimal := ⟨add⟩
 instance : Neg Decimal := ⟨neg⟩
 instance : Sub Decimal := ⟨sub⟩
@@ -293,60 +552,123 @@ instance (a b : Decimal) : Decidable (a < b) := inferInstanceAs (Decidable (a.va
 instance (a b : Decimal) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.val ≤ b.val))
 instance : Ord Decimal := ⟨fun a b => if a.val < b.val then .lt else if a.val = b.val then .eq else .gt⟩
 
-@[simp] theorem val_add (a b : Decimal) : (a + b).val = a.val + b.val := rfl
-@[simp] theorem val_neg (a : Decimal) : (-a).val = -a.val := rfl
-@[simp] theorem val_sub (a b : Decimal) : (a - b).val = a.val - b.val := rfl
-@[simp] theorem val_mul (a b : Decimal) : (a * b).val = a.val * b.val := rfl
-@[simp] theorem val_ofInt (n : Int) : (ofInt n).val = n := rfl
-@[simp] theorem val_zero : (0 : Decimal).val = 0 := by show ((0 : Int) : Rat) = 0; rfl
+@[simp] theorem val_neg (a : Decimal) : (-a).val = -a.val := by
+  change (neg a).val = -a.val
+  simp only [neg, val]; push_cast; grind
+
+@[simp] theorem val_add (a b : Decimal) : (a + b).val = a.val + b.val := by
+  change (add a b).val = a.val + b.val
+  unfold add
+  split
+  · rename_i heq
+    rw [val_normalize]; simp only [val, heq]; push_cast; grind
+  · split
+    · rename_i ha0; simp only [val, ha0]; push_cast; grind
+    · split
+      · rename_i hb0; simp only [val, hb0]; push_cast; grind
+      · split
+        · rename_i hgt
+          rw [val_normalize]; simp only [val, intPow10]
+          have hae : a.exp = b.exp + ((a.exp - b.exp).toNat : Int) := by omega
+          rw [hae, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+        · rename_i h1 _ _ h2
+          rw [val_normalize]; simp only [val, intPow10]
+          have hbe : b.exp = a.exp + ((b.exp - a.exp).toNat : Int) := by omega
+          rw [hbe, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+
+@[simp] theorem val_sub (a b : Decimal) : (a - b).val = a.val - b.val := by
+  change (sub a b).val = a.val - b.val
+  unfold sub
+  split
+  · rename_i heq
+    rw [val_normalize]; simp only [val, heq]; push_cast; grind
+  · change (a + -b).val = a.val - b.val
+    rw [val_add, val_neg]; grind
+
+@[simp] theorem val_mul (a b : Decimal) : (a * b).val = a.val * b.val := by
+  change (mul a b).val = a.val * b.val
+  unfold mul
+  split
+  · rename_i h
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at h
+    rcases h with ha | hb
+    · simp only [val, ha]; push_cast; grind
+    · simp only [val, hb]; push_cast; grind
+  · rw [val_normalize]; simp only [val, ten_zpow_add]; push_cast; grind
+
+private theorem rat_mul_pow_dec (x y : Rat) : ∀ n : Nat, (x * y) ^ n = x ^ n * y ^ n
+  | 0 => by simp
+  | n + 1 => by rw [Rat.pow_succ, Rat.pow_succ, Rat.pow_succ, rat_mul_pow_dec x y n]; grind
+
+@[simp] theorem val_npow (a : Decimal) (n : Nat) : (a.npow n).val = a.val ^ n := by
+  unfold npow
+  split
+  · rename_i h0; subst h0; simp [val]
+  · split
+    · rename_i hn0 ha0
+      obtain ⟨k, hk⟩ : ∃ k, n = k + 1 := ⟨n - 1, by omega⟩
+      rw [hk, Rat.pow_succ]; simp only [val, ha0]; push_cast; grind
+    · rw [val_normalize]; simp only [val, rat_mul_pow_dec, ten_zpow_mul_nat]; push_cast; rfl
+
+@[simp] theorem val_ofInt (n : Int) : (ofInt n).val = n := by
+  unfold ofInt; rw [val_normalize, Rat.zpow_zero, Rat.mul_one]
+
+@[simp] theorem val_zero : (0 : Decimal).val = 0 := by
+  show (ofInt 0).val = 0; rw [val_ofInt]; rfl
+
+@[simp] theorem val_one : (1 : Decimal).val = 1 := by
+  show (ofInt 1).val = 1; rw [val_ofInt]; rfl
 
 /-- **Exact quotient**: `divisionByZero` for a zero divisor, `nonTerminating` when the quotient has no finite decimal
 form. -/
 def div (a b : Decimal) : Outcome Decimal :=
-  if b.val = 0 then .error .divisionByZero else ofRat (a.val / b.val)
+  if b.mantissa = 0 then .error .divisionByZero else ofRat (a.val / b.val)
 
 theorem div_ok {a b q : Decimal} (h : a.div b = .ok q) : q.val * b.val = a.val ∧ b.val ≠ 0 := by
-  unfold div ofRat at h
+  unfold div at h
   split at h
   · simp at h
-  · rename_i hb
-    split at h
-    · simp only [Except.ok.injEq] at h; subst h; exact ⟨by grind, hb⟩
-    · simp at h
+  · rename_i hbm
+    have hb : b.val ≠ 0 := fun hz => hbm (rat_zero_of_mul_ten_zpow hz)
+    have hq := ofRat_ok_val h
+    exact ⟨by rw [hq]; grind, hb⟩
 
 /-- `nonTerminating` is honest: no decimal is the quotient. -/
 theorem div_nonTerminating {a b : Decimal} (h : a.div b = .error .nonTerminating) :
     b.val ≠ 0 ∧ ∀ q : Decimal, q.val * b.val ≠ a.val := by
-  unfold div ofRat at h
+  unfold div at h
   split at h
   · simp at h
-  · rename_i hb
-    split at h
-    · simp at h
-    · rename_i hnd
-      refine ⟨hb, fun q hq => hnd ?_⟩
-      have : a.val / b.val = q.val := by rw [← hq]; grind
-      rw [this]; exact q.isDecimal
+  · rename_i hbm
+    have hb : b.val ≠ 0 := fun hz => hbm (rat_zero_of_mul_ten_zpow hz)
+    have hnd := (ofRat_eq_error_iff (a.val / b.val)).mp h
+    refine ⟨hb, fun q hq => hnd ?_⟩
+    have : a.val / b.val = q.val := by rw [← hq]; grind
+    rw [this]; exact q.isDecimal
 
 theorem div_divisionByZero {a b : Decimal} : a.div b = .error .divisionByZero ↔ b.val = 0 := by
-  unfold div ofRat
+  unfold div
+  have hiff : b.mantissa = 0 ↔ b.val = 0 :=
+    ⟨fun h => by simp only [val, h]; push_cast; grind, fun h => rat_zero_of_mul_ten_zpow h⟩
   constructor
-  · intro h; split at h
-    · assumption
-    · split at h <;> simp at h
-  · intro h; simp [h]
+  · intro h
+    split at h
+    · exact hiff.mp ‹_›
+    · unfold ofRat at h; split at h
+      · simp at h
+      · split at h <;> simp at h
+  · intro h
+    simp [hiff.mpr h]
 
 /-- The digits and number of decimals of a decimal, the digits without trailing zeros unless the value is an
-integer (then `0` decimals). -/
+integer (then `0` decimals). O(1) directly from canonical `(mantissa, exp)`! -/
 def form (d : Decimal) : Int × Nat :=
-  match decimalForm? d.val with
-  | some (m, n) =>
-    let rec strip (m : Int) (n : Nat) : Int × Nat :=
-      match n with
-      | 0 => (m, 0)
-      | k + 1 => if m % 10 = 0 then strip (m / 10) k else (m, k + 1)
-    strip m n
-  | none => (0, 0)
+  if d.exp = 0 then
+    (d.mantissa, 0)
+  else if d.exp > 0 then
+    (d.mantissa * intPow10 d.exp.toNat, 0)
+  else
+    (d.mantissa, (-d.exp).toNat)
 
 /-- Decimal text: `-12.5`, `0.05`, `3`. -/
 def toText (d : Decimal) : String :=
