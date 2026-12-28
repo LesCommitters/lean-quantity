@@ -233,7 +233,9 @@ instance (x y : Quantity k κ) : Decidable (x < y) := inferInstanceAs (Decidable
 instance (x y : Quantity k κ) : Decidable (x ≤ y) := inferInstanceAs (Decidable (x.value ≤ y.value))
 /-- Comparison by value. -/
 def compareValue (x y : Quantity k κ) : Ordering :=
-  if x.value < y.value then .lt else if x.value = y.value then .eq else .gt
+  let xv := x.value
+  let yv := y.value
+  if xv < yv then .lt else if xv = yv then .eq else .gt
 instance : Ord (Quantity k κ) := ⟨compareValue⟩
 
 def min (x y : Quantity k κ) : Quantity k κ := if x ≤ y then x else y
@@ -289,8 +291,12 @@ def convert (q : Quantity k κ) (u : QUnit k) : Outcome (Quantity k κ) :=
         have heq := rat_eq_num_div_den q.unit.factor
         have hf : q.unit.factor = (q.unit.factor.num : Rat) := by rw [hDec] at heq; grind
         rw [hf]; exact IsDecimal.int q.unit.factor.num)⟩ u).adopt
-    else if h : IsDecimal (q.value / u.1.factor) then .ok (ofValue u q.value h) else .error .nonTerminating
-  else if h : IsDecimal (q.value / u.1.factor) then .ok (ofValue u q.value h) else .error .nonTerminating
+    else
+      let r := q.value
+      if h : IsDecimal r then .ok (make ⟨r, h⟩ u).adopt else .error .nonTerminating
+  else
+    let r := q.value / u.1.factor
+    if h : IsDecimal r then .ok (make ⟨r, h⟩ u).adopt else .error .nonTerminating
 
 theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok r) : r.value = q.value ∧ r.unit = u.1 := by
   unfold convert at h
@@ -302,11 +308,13 @@ theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok
       split at h
       · simp only [Except.ok.injEq] at h; subst h
         exact ⟨by simp [value, h1], by simp⟩
-      · split at h
-        · simp only [Except.ok.injEq] at h; subst h; exact ⟨value_ofValue .., unit_ofValue ..⟩
+      · dsimp only at h; split at h
+        · simp only [Except.ok.injEq] at h; subst h; exact ⟨by simp [value, h1], by simp⟩
         · simp at h
-    · split at h
-      · simp only [Except.ok.injEq] at h; subst h; exact ⟨value_ofValue .., unit_ofValue ..⟩
+    · dsimp only at h; split at h
+      · simp only [Except.ok.injEq] at h; subst h
+        have hpos := Rat.ne_of_gt u.1.pos
+        exact ⟨by simp [value]; grind, by simp⟩
       · simp at h
 
 /-- A conversion keeps the kind. -/
@@ -320,15 +328,15 @@ theorem convert_nonTerminating {q : Quantity k κ} {u : QUnit k} (h : q.convert 
   split at h
   · simp at h
   · split at h
-    · split at h
+    · rename_i h1
+      split at h
       · simp at h
-      · split at h
+      · dsimp only at h; split at h
         · simp at h
         · rename_i hn; intro d hd; apply hn
-          have := Rat.ne_of_gt u.1.pos
-          have : q.value / u.1.factor = d.val := by rw [← hd]; simp only [value_make]; grind
+          have : q.value = d.val := by rw [← hd]; simp only [value_make, h1, Rat.mul_one]
           rw [this]; exact d.isDecimal
-    · split at h
+    · dsimp only at h; split at h
       · simp at h
       · rename_i hn; intro d hd; apply hn
         have := Rat.ne_of_gt u.1.pos
