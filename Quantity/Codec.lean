@@ -1706,6 +1706,22 @@ def Codec.baseNamesMap (v : Vocabulary) (ns : List (String × QUnit')) : Std.Has
       if m.contains (u.dimension, kd) then m else m.insert (u.dimension, kd) s
     else m) {}
 
+/-- Precomputed verified base-unit symbols safe for zero-overhead `Compiled.encode` (no operator chars,
+matches `units[s]` and `v.kindOf? s`, and all dimension exponents within `maxExp` and `1000`). -/
+def Codec.fastBaseMap (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit')
+    (baseNames : Std.HashMap (Dimension × Option String) String) : Std.HashMap (Dimension × Option String) String :=
+  if n.unit != .base || n.position != .after || n.negative != .minus || n.group.isSome ||
+      n.space != " " || n.precision.isSome || !n.precisionBy.isEmpty || n.decimal != '.' then
+    {}
+  else
+    baseNames.fold (fun m (d, kd) s =>
+      if !s.isEmpty && !(s.any fun c => c == ' ' || c == '/' || c == '^' || c == '*' || c == '(' || c == ')') &&
+          !(d.entries.any fun (_, e) => e.natAbs > 1000 || e.natAbs > n.read.maximumExponent) then
+        match units.get? s with
+        | some u => if u.dimension == d && u.factor == 1 && v.kindOf? s == kd then m.insert (d, kd) s else m
+        | none => m
+      else m) {}
+
 /-- **A codec compiled once**: its symbols indexed for reading, its units' symbols for writing. The indexes are
 proved to be the codec's own (`units_eq`), so a compiled codec cannot be forged to read `km` as a time. -/
 structure Compiled where
@@ -1719,14 +1735,32 @@ structure Compiled where
   names : List (String × QUnit') := Writer.names codec.vocabulary
   names_eq : names = Writer.names codec.vocabulary := by rfl
   baseNames : Std.HashMap (Dimension × Option String) String := Codec.baseNamesMap codec.vocabulary (Writer.names codec.vocabulary)
+  fastBase : Std.HashMap (Dimension × Option String) String :=
+    Codec.fastBaseMap codec.vocabulary codec.style codec.unitIndex (Codec.baseNamesMap codec.vocabulary (Writer.names codec.vocabulary))
 
 /-- Compiles a codec: each symbol read by a hash lookup (in any case when the codec reads so), each unit's symbol
 written by one. -/
 def Codec.compile (c : Codec) : Compiled :=
   let ns := Writer.names c.vocabulary
-  ⟨c, c.unitIndex, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, ns, rfl, Codec.baseNamesMap c.vocabulary ns⟩
+  let idx := c.unitIndex
+  let bn := Codec.baseNamesMap c.vocabulary ns
+  let fb := Codec.fastBaseMap c.vocabulary c.style idx bn
+  ⟨c, idx, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, ns, rfl, bn, fb⟩
 
-def Compiled.encode (c : Compiled) (x : Quantity k κ) : Except WriteReason String :=
+def Compiled.encode (c : Compiled) (x : Quantity k κ) : Except WriteReason String := do
+  if !c.fastBase.isEmpty then
+    if let some sym := c.fastBase.get? (x.unit.dimension, x.kind) then
+      let a : Rat := if x.unit.factor == 1 then x.amount.val else x.value
+      let maxLen := c.codec.style.read.maximumLength
+      if a.den == 1 then
+        let text := s!"{a.num} {sym}"
+        if text.length ≤ maxLen then return text
+      else if a.den.log2 * 3 / 10 ≤ maxLen then
+        let neg := a < 0
+        let absA := if neg then -a else a
+        if let some digs := Writer.decimalDigits c.codec.style absA 0 then
+          let text := if neg then s!"-{digs} {sym}" else s!"{digs} {sym}"
+          if text.length ≤ maxLen then return text
   writeTextWith c.codec.vocabulary c.codec.style x.unit.dimension x.value x.kind
     c.codec.vocabulary false c.codec.style c.names c.exact c.folded c.units c.baseNames
 
