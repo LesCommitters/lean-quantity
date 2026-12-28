@@ -106,6 +106,16 @@ def main (args : List String) : IO Unit := do
   time "add (km + km)" n fun i => ((qs[i % 64]! + qs[(i + 1) % 64]!).amount.val.den)
   time "add (km + m)" n fun i => ((qs[i % 64]! + Quantity.make (Decimal.make i 0) SI.m).amount.val.den)
   time "convert km to m" n fun i => ok (qs[i % 64]!.convert SI.m)
+  let ser : QuantitySeries SI.length := Id.run do
+    let mut s := QuantitySeries.withCapacity SI.m (-2) 1000000
+    for i in [0:1000000] do s := s.pushMantissa (12550 + (i % 1000)).toInt64
+    s
+  let cser : CompactSeries SI.length := Id.run do
+    let mut s := CompactSeries.withCapacity SI.m (-2) 1000000
+    for i in [0:1000000] do s := s.pushMantissa (12550 + (i % 1000)).toInt32
+    s
+  time "series sum (1M i64, 10x)" 10 fun _ => ser.sum.amount.val.den
+  time "compact series sum (1M i32, 10x)" 10 fun _ => cser.sum.amount.val.den
   let pk := (Dimension.parse "kg·m^2·s^-3").getD Dimension.one
   let mW : QUnit pk := ⟨QUnit'.decimal pk (-3), rfl⟩
   if let some dBm := LogScale.make? (Quantity.make 1 mW) 10 10 1 false "dBm" then
