@@ -1473,11 +1473,33 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
                                   ⟨Int64.le_iff_toInt_le.mp hmul.2.2.1, Int64.le_iff_toInt_le.mp hmul.2.2.2⟩
       have hp : p.toInt = mx.toInt * my.toInt := by
         dsimp only [p]; rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
-      if hok : p ≠ Decimal.i64Zero ∧ smallNegELim32 ≤ pe ∧ pe ≤ smallELim32 ∧ Decimal.notDiv10 p = true then
-        .mkSmall u p pe hdu
-          ⟨by rw [hp]; exact hprod.1, by rw [hp]; exact hprod.2,
-           Int32.le_iff_toInt_le.mp hok.2.1, Int32.le_iff_toInt_le.mp hok.2.2.1⟩
-          (fun h0 => absurd h0 hok.1) (fun _ => Decimal.notDiv10_spec hok.2.2.2 (Int64.le_iff_toInt_le.mpr (by rw [hp]; exact hprod.1)))
+      if hok : p ≠ Decimal.i64Zero ∧ smallNegELim32 ≤ pe ∧ pe ≤ smallELim32 then
+        if hnt : Decimal.notDiv10 p = true then
+          .mkSmall u p pe hdu
+            ⟨by rw [hp]; exact hprod.1, by rw [hp]; exact hprod.2,
+             Int32.le_iff_toInt_le.mp hok.2.1, Int32.le_iff_toInt_le.mp hok.2.2⟩
+            (fun h0 => absurd h0 hok.1) (fun _ => Decimal.notDiv10_spec hnt (Int64.le_iff_toInt_le.mpr (by rw [hp]; exact hprod.1)))
+        else
+          let neg : Bool := p < Decimal.i64Zero
+          let a : UInt64 := if neg then (-p).toUInt64 else p.toUInt64
+          have ha_eq : (if neg then -(a.toNat : Int) else (a.toNat : Int)) = p.toInt ∧ a.toNat ≤ 4000000000000000000 := by
+            have hlo : -(4000000000000000000 : Int) ≤ p.toInt := by rw [hp]; exact hprod.1
+            have hhi : p.toInt ≤ 4000000000000000000 := by rw [hp]; exact hprod.2
+            dsimp only [a, neg]; split
+            · rename_i hn
+              have hlt0 : p.toInt < 0 := Int64.lt_iff_toInt_lt.mp (of_decide_eq_true hn)
+              have hnp : (-p).toInt = -p.toInt := by rw [Int64.toInt_neg]; exact bmod64_eq (by omega) (by omega)
+              have := Decimal.int64_toUInt64_toNat_of_nonneg (-p) (by omega); omega
+            · rename_i hn
+              have hge0 : 0 ≤ p.toInt := by
+                have : ¬(p < Decimal.i64Zero) := fun hc => hn (decide_eq_true hc)
+                have := mt Int64.lt_iff_toInt_lt.mpr this; rw [Decimal.i64Zero_eq, Int64.toInt_zero] at this; omega
+              have := Decimal.int64_toUInt64_toNat_of_nonneg p hge0; omega
+          have hne : a.toNat ≠ 0 := by
+            intro hz
+            have hpz : p.toInt = 0 := by rw [← ha_eq.1, hz]; split <;> omega
+            exact hok.1 (Int64.toInt_inj.mp (by rw [Decimal.i64Zero_eq, Int64.toInt_zero]; exact hpz))
+          mkSmallStripLoop ⟨u, hdu⟩ neg a pe ha_eq.2 hne ⟨Int32.le_iff_toInt_le.mp hok.2.1, Int32.le_iff_toInt_le.mp hok.2.2⟩
       else
         ofDecimal (Decimal.normalize (mx.toInt * my.toInt) (ex.toInt + ey.toInt)) ⟨u, hdu⟩
     else
@@ -1504,8 +1526,27 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
           have hp : (mx * my).toInt = mx.toInt * my.toInt := by
             rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
           split
-          · simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hp, hpe, QUnit'.mul_factor, ten_zpow_add]
-            push_cast; grind
+          · split
+            · simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hp, hpe, QUnit'.mul_factor, ten_zpow_add]
+              push_cast; grind
+            · rw [value_mkSmallStripLoop]
+              have hlo : -(4000000000000000000 : Int) ≤ (mx * my).toInt := by rw [hp]; exact hprod.1
+              have hhi : (mx * my).toInt ≤ 4000000000000000000 := by rw [hp]; exact hprod.2
+              have ha_eq : (if decide (mx * my < Decimal.i64Zero) then -((if decide (mx * my < Decimal.i64Zero) then (-(mx * my)).toUInt64 else (mx * my).toUInt64).toNat : Int)
+                  else ((if decide (mx * my < Decimal.i64Zero) then (-(mx * my)).toUInt64 else (mx * my).toUInt64).toNat : Int)) = (mx * my).toInt := by
+                split
+                · rename_i hn
+                  have hlt0 : (mx * my).toInt < 0 := Int64.lt_iff_toInt_lt.mp (of_decide_eq_true hn)
+                  have hnp : (-(mx * my)).toInt = -(mx * my).toInt := by rw [Int64.toInt_neg]; exact bmod64_eq (by omega) (by omega)
+                  have := Decimal.int64_toUInt64_toNat_of_nonneg (-(mx * my)) (by omega); omega
+                · rename_i hn
+                  have hge0 : 0 ≤ (mx * my).toInt := by
+                    have : ¬(mx * my < Decimal.i64Zero) := fun hc => hn (decide_eq_true hc)
+                    have := mt Int64.lt_iff_toInt_lt.mpr this; rw [Decimal.i64Zero_eq, Int64.toInt_zero] at this; omega
+                  have := Decimal.int64_toUInt64_toNat_of_nonneg (mx * my) hge0; omega
+              rw [ha_eq, hp, hpe]
+              simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.mul_factor, ten_zpow_add]
+              push_cast; grind
           · rw [value_ofDecimal, Decimal.val_normalize]
             simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.mul_factor, ten_zpow_add]
             push_cast; grind
