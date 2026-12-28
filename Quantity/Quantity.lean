@@ -192,7 +192,40 @@ private def i32Neg2Q : Int32 := -2
 
 /-- Single-call fast ASCII encoder for inline `mkSmall` quantities with a `pow10` unit (replaces 4 cross-TU calls
 with 1 match; returns `""` on miss). -/
-@[no_expose] def encodeSmallBase (x : @& Quantity k κ) (sym : @& String) (symLen : Nat) (maxLen : Nat) : String :=
+private def push3DigitsQ (buf : ByteArray) (n : UInt64) : ByteArray :=
+  let buf := buf.push ((n / 100).toUInt8 + 48)
+  let r := n % 100
+  let buf := buf.push ((r / 10).toUInt8 + 48)
+  buf.push ((r % 10).toUInt8 + 48)
+
+private def pushUInt64GroupedQ (buf : ByteArray) (n : UInt64) (grpByte : UInt8) : ByteArray :=
+  if n < 1000 then pushUInt64AsciiQ buf n
+  else if n < 1000000 then
+    let buf := pushUInt64AsciiQ buf (n / 1000)
+    let buf := buf.push grpByte
+    push3DigitsQ buf (n % 1000)
+  else if n < 1000000000 then
+    let hi := n / 1000000
+    let rem := n % 1000000
+    let buf := pushUInt64AsciiQ buf hi
+    let buf := buf.push grpByte
+    let buf := push3DigitsQ buf (rem / 1000)
+    let buf := buf.push grpByte
+    push3DigitsQ buf (rem % 1000)
+  else
+    let rec go (b : ByteArray) (v : UInt64) (fuel : Nat) : ByteArray :=
+      match fuel with
+      | 0 => b
+      | fuel + 1 =>
+        if v < 1000 then pushUInt64AsciiQ b v
+        else
+          let b := go b (v / 1000) fuel
+          let b := b.push grpByte
+          push3DigitsQ b (v % 1000)
+    go buf n 8
+
+@[no_expose] def encodeSmallBase (x : @& Quantity k κ) (sym : @& String) (symLen : Nat) (maxLen : Nat)
+    (decByte : UInt8 := 46) (grpByte : UInt8 := 0) : String :=
   match x with
   | .mkSmall u m e _ _ _ _ =>
     let p10 := u.pow10
@@ -202,9 +235,9 @@ with 1 match; returns `""` on miss). -/
       let neg := m < Decimal.i64Zero
       let am : UInt64 := if neg then (-m).toUInt64 else m.toUInt64
       if effE == Decimal.i32Zero then
-        let buf := ByteArray.emptyWithCapacity (24 + sym.utf8ByteSize)
+        let buf := ByteArray.emptyWithCapacity (30 + sym.utf8ByteSize)
         let buf := if neg then buf.push 45 else buf
-        let buf := pushUInt64AsciiQ buf am
+        let buf := if grpByte == 0 then pushUInt64AsciiQ buf am else pushUInt64GroupedQ buf am grpByte
         let numLen := buf.size
         if numLen + 1 + symLen ≤ maxLen then
           let buf := buf.push 32
@@ -212,10 +245,11 @@ with 1 match; returns `""` on miss). -/
           String.fromUTF8! buf
         else ""
       else if effE == i32Neg1Q then
-        let buf := ByteArray.emptyWithCapacity (26 + sym.utf8ByteSize)
+        let buf := ByteArray.emptyWithCapacity (32 + sym.utf8ByteSize)
         let buf := if neg then buf.push 45 else buf
-        let buf := pushUInt64AsciiQ buf (am / 10)
-        let buf := buf.push 46
+        let whole := am / 10
+        let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
+        let buf := buf.push decByte
         let buf := buf.push ((am % 10).toUInt8 + 48)
         let numLen := buf.size
         if numLen + 1 + symLen ≤ maxLen then
@@ -224,11 +258,12 @@ with 1 match; returns `""` on miss). -/
           String.fromUTF8! buf
         else ""
       else if effE == i32Neg2Q then
-        let buf := ByteArray.emptyWithCapacity (28 + sym.utf8ByteSize)
+        let buf := ByteArray.emptyWithCapacity (34 + sym.utf8ByteSize)
         let buf := if neg then buf.push 45 else buf
-        let buf := pushUInt64AsciiQ buf (am / 100)
+        let whole := am / 100
+        let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
         let f := am % 100
-        let buf := buf.push 46
+        let buf := buf.push decByte
         let buf := buf.push ((f / 10).toUInt8 + 48)
         let buf := buf.push ((f % 10).toUInt8 + 48)
         let numLen := buf.size

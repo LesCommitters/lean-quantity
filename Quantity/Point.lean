@@ -115,20 +115,32 @@ theorem difference_self (p : Point k) : (difference p p).value = 0 := by rw [val
 /-- **Converts to another scale**, exactly: `nonTerminating` when the offset has no decimal amount there,
 `outOfDomain` below the other scale's lowest. -/
 def convert (p : Point k) (s : Scale k) : Outcome (Point k) :=
-  ((p.absolute - s.origin).convert s.unit).bind (ofOffset? s ·)
+  if s.origin.unit == s.unit.1 then
+    (p.absolute.convert s.unit).bind fun absS => ofOffset? s (absS - s.origin)
+  else
+    ((p.absolute - s.origin).convert s.unit).bind (ofOffset? s ·)
 
 theorem convert_absolute {p r : Point k} {s : Scale k} (h : p.convert s = .ok r) :
     r.absolute.value = p.absolute.value ∧ r.scale = s := by
   unfold convert at h
-  cases e : (p.absolute - s.origin).convert s.unit with
-  | error _ => rw [e] at h; cases h
-  | ok o =>
-    rw [e] at h
-    obtain ⟨h1, h2⟩ := ofOffset_ok h
-    have := (convert_value e).1
-    refine ⟨?_, h1⟩
-    rw [value_absolute, h1, h2]
-    rw [this, value_sub]; grind
+  split at h
+  · cases e : p.absolute.convert s.unit with
+    | error _ => rw [e] at h; cases h
+    | ok absS =>
+      rw [e] at h
+      obtain ⟨h1, h2⟩ := ofOffset_ok h
+      have := (convert_value e).1
+      refine ⟨?_, h1⟩
+      rw [value_absolute, h1, h2, value_sub, this]; grind
+  · cases e : (p.absolute - s.origin).convert s.unit with
+    | error _ => rw [e] at h; cases h
+    | ok o =>
+      rw [e] at h
+      obtain ⟨h1, h2⟩ := ofOffset_ok h
+      have := (convert_value e).1
+      refine ⟨?_, h1⟩
+      rw [value_absolute, h1, h2]
+      rw [this, value_sub]; grind
 
 /-- Converts to another scale, rounding the amount to `decimals` decimals: `outOfDomain` when the rounded point
 falls below the scale's lowest (`-459.67 °F` rounded to `-460 °F`). -/
