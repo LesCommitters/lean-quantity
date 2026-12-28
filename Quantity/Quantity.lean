@@ -211,8 +211,47 @@ theorem isDecimal_in (q : Quantity k κ) (u : QUnit k) (h : IsDecimal (q.unit.fa
 /-- **Equivalent**: the same value (`1 km` and `1000 m`). -/
 def equiv (x y : Quantity k κ) : Prop := x.value = y.value
 
-instance (x y : Quantity k κ) : Decidable (equiv x y) := inferInstanceAs (Decidable (x.value = y.value))
-instance : BEq (Quantity k κ) := ⟨fun x y => decide (x.value = y.value)⟩
+theorem value_eq_of_same_factor {x y : Quantity k κ} (hf : x.unit.factor = y.unit.factor) :
+    x.value = y.value ↔ x.amount = y.amount := by
+  have hpos := Rat.ne_of_gt y.unit.pos
+  simp only [value, hf]
+  constructor
+  · intro h; exact Decimal.ext (by grind)
+  · intro h; rw [h]
+
+theorem value_lt_of_same_factor {x y : Quantity k κ} (hf : x.unit.factor = y.unit.factor) :
+    x.value < y.value ↔ x.amount < y.amount := by
+  have hpos := y.unit.pos
+  simp only [value, hf, LT.lt]
+  constructor
+  · intro h
+    if hlt : x.amount.val < y.amount.val then exact hlt
+    else
+      have hge : y.amount.val ≤ x.amount.val := Rat.not_lt.1 hlt
+      have hm := Rat.mul_le_mul_of_nonneg_right hge (Rat.le_of_lt hpos)
+      exact absurd h (Rat.not_lt.2 hm)
+  · intro h; exact Rat.mul_lt_mul_of_pos_right h hpos
+
+theorem value_le_of_same_factor {x y : Quantity k κ} (hf : x.unit.factor = y.unit.factor) :
+    x.value ≤ y.value ↔ x.amount ≤ y.amount := by
+  have hpos := y.unit.pos
+  simp only [value, hf, LE.le]
+  constructor
+  · intro h
+    if hle : x.amount.val ≤ y.amount.val then exact hle
+    else
+      have hlt : y.amount.val < x.amount.val := Rat.not_le.1 hle
+      have hm := Rat.mul_lt_mul_of_pos_right hlt hpos
+      exact absurd h (Rat.not_le.2 hm)
+  · intro h; exact Rat.mul_le_mul_of_nonneg_right h (Rat.le_of_lt hpos)
+
+instance (x y : Quantity k κ) : Decidable (equiv x y) :=
+  if hf : x.unit.factor = y.unit.factor then
+    decidable_of_iff (x.amount = y.amount) (value_eq_of_same_factor hf).symm
+  else
+    inferInstanceAs (Decidable (x.value = y.value))
+
+instance : BEq (Quantity k κ) := ⟨fun x y => decide (equiv x y)⟩
 instance : Hashable (Quantity k κ) := ⟨fun q => mixHash (hash q.value.num) (hash q.value.den)⟩
 
 theorem equiv_refl (x : Quantity k κ) : equiv x x := rfl
@@ -221,7 +260,9 @@ theorem equiv_trans {x y z : Quantity k κ} (h : equiv x y) (h' : equiv y z) : e
 /-- Equivalent quantities hash equally. -/
 theorem hash_equiv {x y : Quantity k κ} (h : equiv x y) : hash x = hash y := by
   simp only [hash, equiv] at *; rw [h]
-theorem beq_iff {x y : Quantity k κ} : (x == y) = true ↔ equiv x y := by simp [BEq.beq, equiv]
+theorem beq_iff {x y : Quantity k κ} : (x == y) = true ↔ equiv x y := by
+  show decide (equiv x y) = true ↔ equiv x y
+  exact Iff.of_eq (@decide_eq_true_eq (equiv x y) _)
 
 /-! ## Order by value -/
 
@@ -229,13 +270,24 @@ instance : LT (Quantity k κ) := ⟨fun x y => x.value < y.value⟩
 instance : LE (Quantity k κ) := ⟨fun x y => x.value ≤ y.value⟩
 theorem lt_def {x y : Quantity k κ} : x < y ↔ x.value < y.value := Iff.rfl
 theorem le_def {x y : Quantity k κ} : x ≤ y ↔ x.value ≤ y.value := Iff.rfl
-instance (x y : Quantity k κ) : Decidable (x < y) := inferInstanceAs (Decidable (x.value < y.value))
-instance (x y : Quantity k κ) : Decidable (x ≤ y) := inferInstanceAs (Decidable (x.value ≤ y.value))
-/-- Comparison by value. -/
+instance (x y : Quantity k κ) : Decidable (x < y) :=
+  if hf : x.unit.factor = y.unit.factor then
+    decidable_of_iff (x.amount < y.amount) (value_lt_of_same_factor hf).symm
+  else
+    inferInstanceAs (Decidable (x.value < y.value))
+instance (x y : Quantity k κ) : Decidable (x ≤ y) :=
+  if hf : x.unit.factor = y.unit.factor then
+    decidable_of_iff (x.amount ≤ y.amount) (value_le_of_same_factor hf).symm
+  else
+    inferInstanceAs (Decidable (x.value ≤ y.value))
+/-- Comparison by value (zero-`Rat` fast path when units share the same factor). -/
 def compareValue (x y : Quantity k κ) : Ordering :=
-  let xv := x.value
-  let yv := y.value
-  if xv < yv then .lt else if xv = yv then .eq else .gt
+  if x.unit.factor = y.unit.factor then
+    x.amount.cmp y.amount
+  else
+    let xv := x.value
+    let yv := y.value
+    if xv < yv then .lt else if xv = yv then .eq else .gt
 instance : Ord (Quantity k κ) := ⟨compareValue⟩
 
 def min (x y : Quantity k κ) : Quantity k κ := if x ≤ y then x else y
@@ -474,11 +526,27 @@ theorem isDecimal_neg_in {x f : Rat} (hx : IsDecimal (x / f)) : IsDecimal (-x / 
   have : -x / f = -(x / f) := by grind
   rw [this]; exact hx.neg
 
-/-- **Sum**, exact, in the common unit. -/
+/-- **Sum**, exact, in the common unit (zero-`Rat` fast paths for same-unit and common metric/integer mixed units). -/
 def add (x y : Quantity k κ) : Quantity k κ :=
-  -- one unit (the usual case): factor equality suffices since dimension `k` is identical in the type
-  if x.unit.factor = y.unit.factor then (make (x.amount + y.amount) x.qunit).adopt else
-  (ofValue (common x.qunit y.qunit).1 (x.value + y.value) (isDecimal_add_in (common_in x y).1 (common_in x y).2))
+  if x.unit.factor = y.unit.factor then (make (x.amount + y.amount) x.qunit).adopt
+  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 1000 then
+    (make (x.amount + y.amount.scalePow10 (-3)) x.qunit).adopt
+  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 100 then
+    (make (x.amount + y.amount.scalePow10 (-2)) x.qunit).adopt
+  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 10 then
+    (make (x.amount + y.amount.scalePow10 (-1)) x.qunit).adopt
+  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 1000000 then
+    (make (x.amount + y.amount.scalePow10 (-6)) x.qunit).adopt
+  else if x.unit.factor = 1 && y.unit.factor.den = 1 then
+    let f := y.unit.factor.num
+    let yInX := if f = 1000 then y.amount.scalePow10 3
+      else if f = 100 then y.amount.scalePow10 2
+      else if f = 10 then y.amount.scalePow10 1
+      else if f = 1000000 then y.amount.scalePow10 6
+      else y.amount * Decimal.ofInt f
+    (make (x.amount + yInX) x.qunit).adopt
+  else
+    (ofValue (common x.qunit y.qunit).1 (x.value + y.value) (isDecimal_add_in (common_in x y).1 (common_in x y).2))
 
 def neg (x : Quantity k κ) : Quantity k κ := (make (-x.amount) x.qunit).adopt
 /-- **Difference**, exact, in the common unit. -/
@@ -495,7 +563,63 @@ instance : Sub (Quantity k κ) := ⟨sub⟩
   show (add x y).value = _
   unfold add; split
   · rename_i h; simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, h]; grind
-  · exact value_ofValue ..
+  · split
+    · rename_i h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
+      have hxf : x.unit.factor = 1000 := by
+        have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
+      simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
+      have h10 : (10 : Rat) ^ (-3 : Int) * 1000 = 1 := by
+        rw [show (-3 : Int) = -((3 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+      grind
+    · split
+      · rename_i h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
+        have hxf : x.unit.factor = 100 := by
+          have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
+        simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
+        have h10 : (10 : Rat) ^ (-2 : Int) * 100 = 1 := by
+          rw [show (-2 : Int) = -((2 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+        grind
+      · split
+        · rename_i h
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+          obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
+          have hxf : x.unit.factor = 10 := by
+            have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
+          simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
+          have h10 : (10 : Rat) ^ (-1 : Int) * 10 = 1 := by
+            rw [show (-1 : Int) = -((1 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+          grind
+        · split
+          · rename_i h
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+            obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
+            have hxf : x.unit.factor = 1000000 := by
+              have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
+            simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
+            have h10 : (10 : Rat) ^ (-6 : Int) * 1000000 = 1 := by
+              rw [show (-6 : Int) = -((6 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+            grind
+          · split
+            · rename_i h
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+              obtain ⟨hx1, hyden⟩ := h
+              have hyf : y.unit.factor = (y.unit.factor.num : Rat) := by
+                have heq := rat_eq_num_div_den y.unit.factor; rw [hyden] at heq; grind
+              simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, hx1, Rat.mul_one]
+              split
+              · rename_i h1000; rw [Decimal.val_scalePow10, hyf, h1000]; rfl
+              · split
+                · rename_i h100; rw [Decimal.val_scalePow10, hyf, h100]; rfl
+                · split
+                  · rename_i h10; rw [Decimal.val_scalePow10, hyf, h10]; rfl
+                  · split
+                    · rename_i h1e6; rw [Decimal.val_scalePow10, hyf, h1e6]; rfl
+                    · rw [Decimal.val_mul, Decimal.val_ofInt, ← hyf]
+            · exact value_ofValue ..
 @[simp] theorem value_neg (x : Quantity k κ) : (-x).value = -x.value := by
   show (-x.amount).val * x.unit.factor = -(x.amount.val * x.unit.factor); simp; grind
 @[simp] theorem value_sub (x y : Quantity k κ) : (x - y).value = x.value - y.value := by
@@ -514,24 +638,27 @@ def zero (u : QUnit k) : Quantity k κ := (make 0 u).adopt
 @[simp] theorem value_zero (u : QUnit k) : (zero u : Quantity k κ).value = 0 := by simp [zero] <;> grind
 theorem add_zero (x : Quantity k κ) (u : QUnit k) : equiv (x + zero u) x := by simp [equiv, Rat.add_zero]
 
-/-- Absolute value. -/
-def abs (x : Quantity k κ) : Quantity k κ := if x.amount.val < 0 then -x else x
-/-- The sign of a quantity: `-1`, `0` or `1`. -/
-def sign (x : Quantity k κ) : Int := if x.amount.val < 0 then -1 else if x.amount.val = 0 then 0 else 1
-def isZero (x : Quantity k κ) : Bool := x.amount.val = 0
-def isPositive (x : Quantity k κ) : Bool := 0 < x.amount.val
-def isNegative (x : Quantity k κ) : Bool := x.amount.val < 0
+/-- Absolute value (zero-`Rat`). -/
+def abs (x : Quantity k κ) : Quantity k κ := if x.amount.mantissa < 0 then -x else x
+/-- The sign of a quantity: `-1`, `0` or `1` (zero-`Rat`). -/
+def sign (x : Quantity k κ) : Int := if x.amount.mantissa < 0 then -1 else if x.amount.mantissa = 0 then 0 else 1
+def isZero (x : Quantity k κ) : Bool := x.amount.mantissa == 0
+def isPositive (x : Quantity k κ) : Bool := 0 < x.amount.mantissa
+def isNegative (x : Quantity k κ) : Bool := x.amount.mantissa < 0
 
 theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
   have hf := x.unit.pos
   unfold abs; split
-  · rename_i h; rw [value_neg]
+  · rename_i hm
+    have h : x.amount.val < 0 := (Decimal.val_lt_zero_iff x.amount).mpr hm
+    rw [value_neg]
     have : x.value ≤ 0 := by
       simp only [value]; have := Rat.mul_lt_mul_of_pos_right h hf; rw [Rat.zero_mul] at this; grind
     rw [Rat.abs_of_nonpos this]
-  · rename_i h
+  · rename_i hm
+    have h : 0 ≤ x.amount.val := Rat.not_lt.1 (fun hlt => hm ((Decimal.val_lt_zero_iff x.amount).mp hlt))
     have : 0 ≤ x.value := by
-      simp only [value]; have h := Rat.not_lt.1 h
+      simp only [value]
       rcases Rat.le_iff_lt_or_eq.1 h with h | h
       · have := Rat.mul_lt_mul_of_pos_right h hf; rw [Rat.zero_mul] at this; grind
       · rw [← h]; grind

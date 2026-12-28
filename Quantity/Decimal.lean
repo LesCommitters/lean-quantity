@@ -499,8 +499,24 @@ theorem ofRat_eq_error_iff (r : Rat) : ofRat r = .error .nonTerminating ↔ ¬ I
     · rename_i hd
       exact ⟨fun _ => decimalForm?_none hd, fun _ => rfl⟩
 
-/-- Fast power of 10 in `Int` (avoids Rat arithmetic on add/sub). -/
-def intPow10 (n : Nat) : Int := ((10 ^ n : Nat) : Int)
+/-- Fast O(1) power of 10 in `Int` for `n ≤ 9` (avoids `Nat.pow` loop on add/sub/cmp). -/
+def intPow10 : Nat → Int
+  | 0 => 1
+  | 1 => 10
+  | 2 => 100
+  | 3 => 1000
+  | 4 => 10000
+  | 5 => 100000
+  | 6 => 1000000
+  | 7 => 10000000
+  | 8 => 100000000
+  | 9 => 1000000000
+  | n => ((10 ^ n : Nat) : Int)
+
+theorem intPow10_eq (n : Nat) : intPow10 n = ((10 ^ n : Nat) : Int) := by
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl
+  | n + 10 => rfl
 
 /-- Zero-GCD exact decimal addition. -/
 def add (a b : Decimal) : Decimal :=
@@ -548,9 +564,151 @@ instance : Sub Decimal := ⟨sub⟩
 instance : Mul Decimal := ⟨mul⟩
 instance : LT Decimal := ⟨fun a b => a.val < b.val⟩
 instance : LE Decimal := ⟨fun a b => a.val ≤ b.val⟩
-instance (a b : Decimal) : Decidable (a < b) := inferInstanceAs (Decidable (a.val < b.val))
-instance (a b : Decimal) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.val ≤ b.val))
-instance : Ord Decimal := ⟨fun a b => if a.val < b.val then .lt else if a.val = b.val then .eq else .gt⟩
+
+theorem val_eq_zero_iff (d : Decimal) : d.val = 0 ↔ d.mantissa = 0 :=
+  ⟨fun h => rat_zero_of_mul_ten_zpow h, fun h => by simp only [val, h]; push_cast; grind⟩
+
+theorem val_pos_iff (d : Decimal) : 0 < d.val ↔ 0 < d.mantissa := by
+  have h10 : (0 : Rat) < (10 : Rat) ^ d.exp := Rat.zpow_pos (by decide)
+  simp only [val]
+  constructor
+  · intro h
+    if hm : 0 < d.mantissa then exact hm
+    else
+      have hle : (d.mantissa : Rat) ≤ 0 := by exact_mod_cast (show d.mantissa ≤ 0 by omega)
+      have hmul : (d.mantissa : Rat) * (10 : Rat) ^ d.exp ≤ 0 * (10 : Rat) ^ d.exp :=
+        Rat.mul_le_mul_of_nonneg_right hle (Rat.le_of_lt h10)
+      rw [Rat.zero_mul] at hmul; exact absurd h (Rat.not_lt.2 hmul)
+  · intro h
+    have hm : (0 : Rat) < (d.mantissa : Rat) := by exact_mod_cast h
+    exact Rat.mul_pos hm h10
+
+theorem val_lt_zero_iff (d : Decimal) : d.val < 0 ↔ d.mantissa < 0 := by
+  have h10 : (0 : Rat) < (10 : Rat) ^ d.exp := Rat.zpow_pos (by decide)
+  simp only [val]
+  constructor
+  · intro h
+    if hm : d.mantissa < 0 then exact hm
+    else
+      have hge : (0 : Rat) ≤ (d.mantissa : Rat) := by exact_mod_cast (show 0 ≤ d.mantissa by omega)
+      have hmul : (0 : Rat) * (10 : Rat) ^ d.exp ≤ (d.mantissa : Rat) * (10 : Rat) ^ d.exp :=
+        Rat.mul_le_mul_of_nonneg_right hge (Rat.le_of_lt h10)
+      rw [Rat.zero_mul] at hmul; exact absurd h (Rat.not_lt.2 hmul)
+  · intro h
+    have hm : (d.mantissa : Rat) < 0 := by exact_mod_cast h
+    have hmul := Rat.mul_lt_mul_of_pos_right hm h10
+    rwa [Rat.zero_mul] at hmul
+
+/-- Zero-`Rat` exact comparison on canonical `(mantissa, exp)`. -/
+def cmp (a b : Decimal) : Ordering :=
+  if a.exp = b.exp then
+    compare a.mantissa b.mantissa
+  else if a.mantissa = 0 then
+    if 0 < b.mantissa then .lt else if b.mantissa = 0 then .eq else .gt
+  else if b.mantissa = 0 then
+    if a.mantissa < 0 then .lt else .gt
+  else if a.mantissa < 0 && 0 < b.mantissa then .lt
+  else if 0 < a.mantissa && b.mantissa < 0 then .gt
+  else if a.exp > b.exp then
+    compare (a.mantissa * intPow10 (a.exp - b.exp).toNat) b.mantissa
+  else
+    compare a.mantissa (b.mantissa * intPow10 (b.exp - a.exp).toNat)
+
+private theorem compare_int_lt (x y : Int) : (compare x y = .lt) ↔ x < y := by
+  simp only [compare, compareOfLessAndEq]
+  split
+  · rename_i h; simp [h]
+  · split
+    · rename_i h1 _; simp [h1]
+    · rename_i h1 _; simp [h1]
+
+theorem cmp_eq_lt_iff (a b : Decimal) : a.cmp b = .lt ↔ a.val < b.val := by
+  unfold cmp
+  split
+  · rename_i heq
+    rw [compare_int_lt]; simp only [val, heq]
+    have h10 : (0 : Rat) < (10 : Rat) ^ b.exp := Rat.zpow_pos (by decide)
+    constructor
+    · intro h; exact Rat.mul_lt_mul_of_pos_right (by exact_mod_cast h) h10
+    · intro h
+      if hlt : a.mantissa < b.mantissa then exact hlt
+      else
+        have hge : (b.mantissa : Rat) ≤ (a.mantissa : Rat) := by exact_mod_cast (show b.mantissa ≤ a.mantissa by omega)
+        have hmul := Rat.mul_le_mul_of_nonneg_right hge (Rat.le_of_lt h10)
+        exact absurd h (Rat.not_lt.2 hmul)
+  · split
+    · rename_i ha0
+      have hav : a.val = 0 := (val_eq_zero_iff a).mpr ha0
+      rw [hav, val_pos_iff]
+      split
+      · rename_i hbp; simp [hbp]
+      · split
+        · rename_i h1 _; simp [h1]
+        · rename_i h1 _; simp [h1]
+    · split
+      · rename_i ha0 hb0
+        have hbv : b.val = 0 := (val_eq_zero_iff b).mpr hb0
+        rw [hbv, val_lt_zero_iff]
+        split <;> simp_all
+      · split
+        · rename_i hsign
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hsign
+          have ha : a.val < 0 := (val_lt_zero_iff a).mpr hsign.1
+          have hb : 0 < b.val := (val_pos_iff b).mpr hsign.2
+          simp; grind
+        · split
+          · rename_i hsign
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hsign
+            have ha : 0 < a.val := (val_pos_iff a).mpr hsign.1
+            have hb : b.val < 0 := (val_lt_zero_iff b).mpr hsign.2
+            simp; grind
+          · split
+            · rename_i hgt
+              rw [compare_int_lt]; simp only [val, intPow10_eq]
+              generalize hk : (a.exp - b.exp).toNat = k
+              have hae : a.exp = b.exp + (k : Int) := by omega
+              have h10 : (0 : Rat) < (10 : Rat) ^ b.exp := Rat.zpow_pos (by decide)
+              rw [hae, ten_zpow_add, Rat.zpow_natCast]
+              have hmul_eq : (a.mantissa : Rat) * ((10 : Rat) ^ b.exp * (10 : Rat) ^ k) =
+                  ((a.mantissa * ((10 ^ k : Nat) : Int) : Int) : Rat) * (10 : Rat) ^ b.exp := by
+                push_cast; grind
+              rw [hmul_eq]
+              constructor
+              · intro h; exact Rat.mul_lt_mul_of_pos_right (by exact_mod_cast h) h10
+              · intro h
+                if hlt : a.mantissa * ((10 ^ k : Nat) : Int) < b.mantissa then exact hlt
+                else
+                  have hge : (b.mantissa : Rat) ≤ ((a.mantissa * ((10 ^ k : Nat) : Int) : Int) : Rat) := by
+                    exact_mod_cast (show b.mantissa ≤ a.mantissa * ((10 ^ k : Nat) : Int) by omega)
+                  have hm := Rat.mul_le_mul_of_nonneg_right hge (Rat.le_of_lt h10)
+                  exact absurd h (Rat.not_lt.2 hm)
+            · rename_i hne _ _ _ _ hng
+              rw [compare_int_lt]; simp only [val, intPow10_eq]
+              generalize hk : (b.exp - a.exp).toNat = k
+              have hbe : b.exp = a.exp + (k : Int) := by omega
+              have h10 : (0 : Rat) < (10 : Rat) ^ a.exp := Rat.zpow_pos (by decide)
+              rw [hbe, ten_zpow_add, Rat.zpow_natCast]
+              have hmul_eq : (b.mantissa : Rat) * ((10 : Rat) ^ a.exp * (10 : Rat) ^ k) =
+                  ((b.mantissa * ((10 ^ k : Nat) : Int) : Int) : Rat) * (10 : Rat) ^ a.exp := by
+                push_cast; grind
+              rw [hmul_eq]
+              constructor
+              · intro h; exact Rat.mul_lt_mul_of_pos_right (by exact_mod_cast h) h10
+              · intro h
+                if hlt : a.mantissa < b.mantissa * ((10 ^ k : Nat) : Int) then exact hlt
+                else
+                  have hge : ((b.mantissa * ((10 ^ k : Nat) : Int) : Int) : Rat) ≤ (a.mantissa : Rat) := by
+                    exact_mod_cast (show b.mantissa * ((10 ^ k : Nat) : Int) ≤ a.mantissa by omega)
+                  have hm := Rat.mul_le_mul_of_nonneg_right hge (Rat.le_of_lt h10)
+                  exact absurd h (Rat.not_lt.2 hm)
+
+instance (a b : Decimal) : Decidable (a < b) :=
+  decidable_of_iff (a.cmp b = .lt) (cmp_eq_lt_iff a b)
+
+instance (a b : Decimal) : Decidable (a ≤ b) :=
+  decidable_of_iff (¬ b.cmp a = .lt) (by rw [cmp_eq_lt_iff]; exact Rat.not_lt)
+
+instance : Ord Decimal := ⟨cmp⟩
 
 @[simp] theorem val_neg (a : Decimal) : (-a).val = -a.val := by
   change (neg a).val = -a.val
@@ -568,11 +726,11 @@ instance : Ord Decimal := ⟨fun a b => if a.val < b.val then .lt else if a.val 
       · rename_i hb0; simp only [val, hb0]; push_cast; grind
       · split
         · rename_i hgt
-          rw [val_normalize]; simp only [val, intPow10]
+          rw [val_normalize]; simp only [val, intPow10_eq]
           have hae : a.exp = b.exp + ((a.exp - b.exp).toNat : Int) := by omega
           rw [hae, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
         · rename_i h1 _ _ h2
-          rw [val_normalize]; simp only [val, intPow10]
+          rw [val_normalize]; simp only [val, intPow10_eq]
           have hbe : b.exp = a.exp + ((b.exp - a.exp).toNat : Int) := by omega
           rw [hbe, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
 
