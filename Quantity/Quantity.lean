@@ -224,6 +224,35 @@ private def pushUInt64GroupedQ (buf : ByteArray) (n : UInt64) (grpByte : UInt8) 
           push3DigitsQ b (v % 1000)
     go buf n 8
 
+private def pow10U64Q (k : Nat) : UInt64 :=
+  match k with
+  | 0 => 1
+  | 1 => 10
+  | 2 => 100
+  | 3 => 1000
+  | 4 => 10000
+  | 5 => 100000
+  | 6 => 1000000
+  | 7 => 10000000
+  | 8 => 100000000
+  | 9 => 1000000000
+  | 10 => 10000000000
+  | 11 => 100000000000
+  | 12 => 1000000000000
+  | 13 => 10000000000000
+  | 14 => 100000000000000
+  | 15 => 1000000000000000
+  | 16 => 10000000000000000
+  | 17 => 100000000000000000
+  | _ => 1000000000000000000
+
+private def pushFixedDigitsQ (buf : ByteArray) (v : UInt64) (width : Nat) : ByteArray :=
+  match width with
+  | 0 => buf
+  | w + 1 =>
+    let b := pushFixedDigitsQ buf (v / 10) w
+    b.push ((v % 10).toUInt8 + 48)
+
 @[no_expose] def encodeSmallBase (x : @& Quantity k κ) (sym : @& String) (symLen : Nat) (maxLen : Nat)
     (decByte : UInt8 := 46) (grpByte : UInt8 := 0) : String :=
   match x with
@@ -266,6 +295,22 @@ private def pushUInt64GroupedQ (buf : ByteArray) (n : UInt64) (grpByte : UInt8) 
         let buf := buf.push decByte
         let buf := buf.push ((f / 10).toUInt8 + 48)
         let buf := buf.push ((f % 10).toUInt8 + 48)
+        let numLen := buf.size
+        if numLen + 1 + symLen ≤ maxLen then
+          let buf := buf.push 32
+          let buf := pushStrBytesQ buf sym
+          String.fromUTF8! buf
+        else ""
+      else if effE < Decimal.i32Zero && effE ≥ (-18 : Int32) then
+        let fracW := (-effE).toInt.toNat
+        let p := pow10U64Q fracW
+        let whole := am / p
+        let frac := am % p
+        let buf := ByteArray.emptyWithCapacity (36 + fracW + sym.utf8ByteSize)
+        let buf := if neg then buf.push 45 else buf
+        let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
+        let buf := buf.push decByte
+        let buf := pushFixedDigitsQ buf frac fracW
         let numLen := buf.size
         if numLen + 1 + symLen ≤ maxLen then
           let buf := buf.push 32

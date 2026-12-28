@@ -1261,23 +1261,54 @@ termination_by len - i
   k
 
 @[inline] def shortSymSlot (key : UInt64) : Nat :=
-  ((key ^^^ (key >>> 7) ^^^ (key >>> 14) ^^^ (key >>> 21)) &&& 63).toNat
+  ((key * 0x9e3779b97f4a7c15) >>> 55).toNat
 
-/-- Precompute a 64-slot direct-mapped packed-`UInt64` short-symbol table for zero-alloc `readSimpleFast`. -/
+/-- Look up a packed 1–8 byte symbol in the 512-slot linear-probed table (up to 4 probes). -/
+@[inline] def lookupShortSym (keys : @& Array UInt64) (vals : @& Array (Option (QUnit' × Option String)))
+    (pk : UInt64) : Option (QUnit' × Option String) :=
+  if keys.size != 512 || vals.size != 512 then none
+  else
+    let s0 := shortSymSlot pk
+    if h0 : s0 < keys.size then
+      if keys[s0] == pk then vals[s0]!
+      else if keys[s0] == 0 then none
+      else
+        let s1 := (s0 + 1) &&& 511
+        if h1 : s1 < keys.size then
+          if keys[s1] == pk then vals[s1]!
+          else if keys[s1] == 0 then none
+          else
+            let s2 := (s0 + 2) &&& 511
+            if h2 : s2 < keys.size then
+              if keys[s2] == pk then vals[s2]!
+              else if keys[s2] == 0 then none
+              else
+                let s3 := (s0 + 3) &&& 511
+                if h3 : s3 < keys.size then
+                  if keys[s3] == pk then vals[s3]! else none
+                else none
+            else none
+        else none
+    else none
+
+/-- Precompute a 512-slot open-addressed packed-`UInt64` short-symbol table for zero-alloc `Compiled.decode`. -/
 def Codec.shortSymTable (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') :
     Array UInt64 × Array (Option (QUnit' × Option String)) := Id.run do
-  let mut keys : Array UInt64 := Array.replicate 64 0
-  let mut vals : Array (Option (QUnit' × Option String)) := Array.replicate 64 none
+  let mut keys : Array UInt64 := Array.replicate 512 0
+  let mut vals : Array (Option (QUnit' × Option String)) := Array.replicate 512 none
   for (sym, u) in units.toList do
     let len := sym.utf8ByteSize
     if len ≥ 1 && len ≤ 8 && !(u.dimension.entries.any fun (_, e) => e.natAbs > n.read.maximumExponent) then
       let hasOp := sym.any fun c => c == '/' || c == ' ' || c == '^' || c == '*' || c == '(' || c == ')' || c == '\t' || c == '\n' || c == '\r'
       if !hasOp then
         let pk := packShortSym sym 0 len (Nat.le_refl _)
-        let slot := shortSymSlot pk
-        if keys[slot]! == 0 then
-          keys := keys.set! slot pk
-          vals := vals.set! slot (some (u, v.kindOf? sym))
+        let base := shortSymSlot pk
+        for probe in [:4] do
+          let slot := (base + probe) &&& 511
+          if keys[slot]! == 0 || keys[slot]! == pk then
+            keys := keys.set! slot pk
+            vals := vals.set! slot (some (u, v.kindOf? sym))
+            break
   (keys, vals)
 
 /-- Zero-backtracking, zero-ByteArray-copy ASCII/UTF-8 fast path for `<sign><digits[.frac]> <symbol|a/b>`
@@ -1344,15 +1375,11 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
     j := j + 1
   match slashPos with
   | none =>
-    if shortKeys.size == 64 && len - i ≤ 8 then
+    if shortKeys.size == 512 && len - i ≤ 8 then
       let pk := packShortSym t i len (Nat.le_refl _)
-      let slot := shortSymSlot pk
-      if hsk : slot < shortKeys.size then
-        if shortKeys[slot] == pk then
-          if hsv : slot < shortVals.size then
-            if let some (u, kind) := shortVals[slot] then
-              let q : Quantity u.dimension kind := (Quantity.make (fastDecimal signedM frac) ⟨u, rfl⟩).adopt
-              return some ⟨u.dimension, kind, q⟩
+      if let some (u, kind) := lookupShortSym shortKeys shortVals pk then
+        let q : Quantity u.dimension kind := (Quantity.make (fastDecimal signedM frac) ⟨u, rfl⟩).adopt
+        return some ⟨u.dimension, kind, q⟩
     let sym := String.Pos.Raw.extract t ⟨i⟩ ⟨len⟩
     match units.get? sym with
     | none => none
@@ -2093,7 +2120,7 @@ termination_by len - i
 
 def tryDecodeSlashFast (c : @& Compiled) (t : @& String) (symStart : Nat) (len : Nat) (signedM : Int64) (exp : Int32) : Option Decoded :=
   let symLen := len - symStart
-  if symLen ≥ 3 && symLen ≤ 17 && c.shortKeys.size == 64 && c.codec.style.read.maximumExponent ≥ 10 then
+  if symLen ≥ 3 && symLen ≤ 17 && c.shortKeys.size == 512 && c.codec.style.read.maximumExponent ≥ 10 then
     let slash := findSingleSlash t symStart len len
     if slash > symStart && slash + 1 < len then
       let la := slash - symStart
@@ -2102,23 +2129,11 @@ def tryDecodeSlashFast (c : @& Compiled) (t : @& String) (symStart : Nat) (len :
         let pka := packCleanShortSymRange t symStart slash 0 0
         let pkb := packCleanShortSymRange t (slash + 1) len 0 0
         if pka != 0 && pkb != 0 then
-          let sa := shortSymSlot pka
-          let sb := shortSymSlot pkb
-          if hsa : sa < c.shortKeys.size then
-            if hsb : sb < c.shortKeys.size then
-              if c.shortKeys[sa] == pka && c.shortKeys[sb] == pkb then
-                if hva : sa < c.shortVals.size then
-                  if hvb : sb < c.shortVals.size then
-                    match c.shortVals[sa], c.shortVals[sb] with
-                    | some (ua, none), some (ub, none) =>
-                      let u := ua.div ub
-                      some ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
-                    | _, _ => none
-                  else none
-                else none
-              else none
-            else none
-          else none
+          match lookupShortSym c.shortKeys c.shortVals pka, lookupShortSym c.shortKeys c.shortVals pkb with
+          | some (ua, none), some (ub, none) =>
+            let u := ua.div ub
+            some ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
+          | _, _ => none
         else none
       else none
     else none
@@ -2140,7 +2155,7 @@ def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (m
       if symStart ≥ len then readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
       else
         let symLen := len - symStart
-        if symLen ≤ 8 && c.shortKeys.size == 64 then
+        if symLen ≤ 8 && c.shortKeys.size == 512 then
           let pk : UInt64 :=
             if h1 : symLen = 1 then
               let ch := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
@@ -2148,22 +2163,15 @@ def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (m
               else ch.toUInt64
             else packCleanShortSym t symStart 0 0
           if pk != 0 then
-            let slot := shortSymSlot pk
-            if hsk : slot < c.shortKeys.size then
-              if c.shortKeys[slot] == pk then
-                if hsv : slot < c.shortVals.size then
-                  match c.shortVals[slot] with
-                  | some (u, none) =>
-                    .ok ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
-                  | some (u, some s) =>
-                    .ok ⟨u.dimension, some s, (Quantity.makeSmallFast signedM exp ⟨u, rfl⟩).adopt⟩
-                  | none => readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
-                else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
-              else
-                match tryDecodeSlashFast c t symStart len signedM exp with
-                | some d => .ok d
-                | none => readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
-            else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+            match lookupShortSym c.shortKeys c.shortVals pk with
+            | some (u, none) =>
+              .ok ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
+            | some (u, some s) =>
+              .ok ⟨u.dimension, some s, (Quantity.makeSmallFast signedM exp ⟨u, rfl⟩).adopt⟩
+            | none =>
+              match tryDecodeSlashFast c t symStart len signedM exp with
+              | some d => .ok d
+              | none => readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
           else
             match tryDecodeSlashFast c t symStart len signedM exp with
             | some d => .ok d
