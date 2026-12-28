@@ -1877,6 +1877,70 @@ def Codec.baseNamesMap (v : Vocabulary) (ns : List (String × QUnit')) : Std.Has
       if m.contains (u.dimension, kd) then m else m.insert (u.dimension, kd) s
     else m) {}
 
+@[inline] def slashSymSlot (key : UInt64) : Nat :=
+  ((key * 0x9e3779b97f4a7c15) >>> 56).toNat
+
+@[inline] def lookupSlashSym (keys : @& Array UInt64) (vals : @& Array (Option QUnit'))
+    (pk : UInt64) : Option QUnit' :=
+  if keys.size != 256 || vals.size != 256 then none
+  else
+    let s0 := slashSymSlot pk
+    if h0 : s0 < keys.size then
+      if keys[s0] == pk then vals[s0]!
+      else if keys[s0] == 0 then none
+      else
+        let s1 := (s0 + 1) &&& 255
+        if h1 : s1 < keys.size then
+          if keys[s1] == pk then vals[s1]!
+          else if keys[s1] == 0 then none
+          else
+            let s2 := (s0 + 2) &&& 255
+            if h2 : s2 < keys.size then
+              if keys[s2] == pk then vals[s2]!
+              else if keys[s2] == 0 then none
+              else
+                let s3 := (s0 + 3) &&& 255
+                if h3 : s3 < keys.size then
+                  if keys[s3] == pk then vals[s3]! else none
+                else none
+            else none
+        else none
+    else none
+
+/-- Precompute a 256-slot packed-`UInt64` table of common `a/b` compound quotient units (e.g. `km/h`, `m/s`)
+at `Codec.compile` time so `Compiled.decode` resolves them in O(1) with zero `QUnit'.div` / `Rat.div` allocation. -/
+def Codec.slashTable (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') :
+    Array UInt64 × Array (Option QUnit') := Id.run do
+  let mut keys : Array UInt64 := Array.replicate 256 0
+  let mut vals : Array (Option QUnit') := Array.replicate 256 none
+  if n.read.maximumExponent < 10 then return (keys, vals)
+  let mut nums : Array (String × QUnit') := #[]
+  let mut dens : Array (String × QUnit') := #[]
+  for (sym, u) in units.toList do
+    let len := sym.utf8ByteSize
+    if len ≥ 1 && len ≤ 2 && u.dimension.entries.length == 1 && (v.kindOf? sym).isNone then
+      let hasOp := sym.any fun c => c == '/' || c == ' ' || c == '^' || c == '*' || c == '(' || c == ')' || c == '\t' || c == '\n' || c == '\r'
+      if !hasOp then
+        if u.pow10 == 0 || u.pow10 == 3 then
+          nums := nums.push (sym, u)
+        if u.pow10 == 0 || u.smallInt == 60 || u.smallInt == 3600 then
+          dens := dens.push (sym, u)
+  for (sa, ua) in nums do
+    for (sb, ub) in dens do
+      if ua.dimension != ub.dimension then
+        let comb := s!"{sa}/{sb}"
+        let clen := comb.utf8ByteSize
+        if clen ≤ 8 then
+          let pk := packShortSym comb 0 clen (Nat.le_refl _)
+          let base := slashSymSlot pk
+          for probe in [:4] do
+            let slot := (base + probe) &&& 255
+            if keys[slot]! == 0 || keys[slot]! == pk then
+              keys := keys.set! slot pk
+              vals := vals.set! slot (some (ua.div ub))
+              break
+  (keys, vals)
+
 /-- Precomputed verified base-unit symbols safe for zero-overhead `Compiled.encode` (no operator chars,
 matches `units[s]` and `v.kindOf? s`, and all dimension exponents within `maxExp` and `1000`). -/
 def Codec.fastBaseMap (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit')
@@ -2036,6 +2100,8 @@ structure Compiled where
   grpByte : UInt8 := match codec.style.group with
     | some g => if codec.style.grouping == .thousands && g.val < 128 then g.val.toUInt8 else 0
     | none => 0
+  slashKeys : Array UInt64 := (Codec.slashTable codec.vocabulary codec.style codec.unitIndex).1
+  slashVals : Array (Option QUnit') := (Codec.slashTable codec.vocabulary codec.style codec.unitIndex).2
 
 /-- Compiles a codec: each symbol read by a hash lookup (in any case when the codec reads so), each unit's symbol
 written by one. -/
@@ -2055,7 +2121,8 @@ def Codec.compile (c : Codec) : Compiled :=
   let gb : UInt8 := match n.group with
     | some g => if n.grouping == .thousands && g.val < 128 then g.val.toUInt8 else 0
     | none => 0
-  ⟨c, idx, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, ns, rfl, bn, fb, sk, sv, fbk, fbv, cfr, n.decimal.val.toUInt8, gb⟩
+  let (slk, slv) := Codec.slashTable c.vocabulary c.style idx
+  ⟨c, idx, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, ns, rfl, bn, fb, sk, sv, fbk, fbv, cfr, n.decimal.val.toUInt8, gb, slk, slv⟩
 
 /-- Tail-recursive ASCII digit scanner into unboxed `UInt64` (zero per-char allocation). -/
 def scanU64Digits (t : @& String) (i : Nat) (mant : UInt64) : Nat × UInt64 :=
@@ -2118,25 +2185,48 @@ def findSingleSlash (t : @& String) (i : Nat) (len : Nat) (found : Nat) : Nat :=
   else found
 termination_by len - i
 
+def packRawSymRange (t : @& String) (i : Nat) (stop : Nat) (k : Nat) (acc : UInt64) : UInt64 :=
+  if i < stop then
+    if hi : i < t.utf8ByteSize then
+      let ch := t.getUTF8Byte ⟨i⟩ hi
+      if ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then 0
+      else packRawSymRange t (i + 1) stop (k + 1) (acc ||| (ch.toUInt64 <<< (k * 8).toUInt64))
+    else 0
+  else acc
+termination_by stop - i
+
 def tryDecodeSlashFast (c : @& Compiled) (t : @& String) (symStart : Nat) (len : Nat) (signedM : Int64) (exp : Int32) : Option Decoded :=
   let symLen := len - symStart
   if symLen ≥ 3 && symLen ≤ 17 && c.shortKeys.size == 512 && c.codec.style.read.maximumExponent ≥ 10 then
-    let slash := findSingleSlash t symStart len len
-    if slash > symStart && slash + 1 < len then
-      let la := slash - symStart
-      let lb := len - (slash + 1)
-      if la ≤ 8 && lb ≤ 8 then
-        let pka := packCleanShortSymRange t symStart slash 0 0
-        let pkb := packCleanShortSymRange t (slash + 1) len 0 0
-        if pka != 0 && pkb != 0 then
-          match lookupShortSym c.shortKeys c.shortVals pka, lookupShortSym c.shortKeys c.shortVals pkb with
-          | some (ua, none), some (ub, none) =>
-            let u := ua.div ub
-            some ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
-          | _, _ => none
+    -- O(1) zero-alloc lookup for precomputed common `a/b` units (e.g. `km/h`, `m/s`)
+    let fastHit : Option Decoded :=
+      if symLen ≤ 8 then
+        let pkFull := packRawSymRange t symStart len 0 0
+        if pkFull != 0 then
+          match lookupSlashSym c.slashKeys c.slashVals pkFull with
+          | some u => some ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
+          | none => none
         else none
       else none
-    else none
+    match fastHit with
+    | some d => some d
+    | none =>
+      let slash := findSingleSlash t symStart len len
+      if slash > symStart && slash + 1 < len then
+        let la := slash - symStart
+        let lb := len - (slash + 1)
+        if la ≤ 8 && lb ≤ 8 then
+          let pka := packCleanShortSymRange t symStart slash 0 0
+          let pkb := packCleanShortSymRange t (slash + 1) len 0 0
+          if pka != 0 && pkb != 0 then
+            match lookupShortSym c.shortKeys c.shortVals pka, lookupShortSym c.shortKeys c.shortVals pkb with
+            | some (ua, none), some (ub, none) =>
+              let u := ua.div ub
+              some ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
+            | _, _ => none
+          else none
+        else none
+      else none
   else none
 
 /-- Fast decode finish helper: packs 1–8 byte unit symbol and looks up in `c.shortKeys`/`c.shortVals`,

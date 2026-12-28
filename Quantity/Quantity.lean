@@ -2129,14 +2129,146 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
   | .mkBig .. =>
     unfold mul; rw [value_ofDecimal, Decimal.val_mul]; simp only [value, QUnit'.mul_factor]; grind
 
+/-- Strip factors of 2 and 5 from a positive `n : Nat` (`1 ≤ n ≤ 1000`), returning `(rem, mul, shift)`
+such that `n * mul = 10 ^ shift * rem` and `1 ≤ rem ≤ n`. -/
+private def strip25Loop (n : Nat) (c2 c5 fuel : Nat) : Nat × Nat × Nat :=
+  match fuel with
+  | 0 => (n, c2, c5)
+  | fuel + 1 =>
+    if n % 2 == 0 then strip25Loop (n / 2) (c2 + 1) c5 fuel
+    else if n % 5 == 0 then strip25Loop (n / 5) c2 (c5 + 1) fuel
+    else (n, c2, c5)
+
+private theorem strip25Loop_spec (n c2 c5 fuel : Nat) (hn : 0 < n) :
+    let r := strip25Loop n c2 c5 fuel
+    n * 2 ^ c2 * 5 ^ c5 = r.1 * 2 ^ r.2.1 * 5 ^ r.2.2 ∧ 0 < r.1 ∧ r.1 ≤ n ∧
+    r.2.1 ≤ c2 + fuel ∧ r.2.2 ≤ c5 + fuel := by
+  induction fuel generalizing n c2 c5 with
+  | zero => simp [strip25Loop, hn]
+  | succ fuel ih =>
+    unfold strip25Loop
+    split
+    · rename_i h2
+      have h2' : n % 2 = 0 := beq_iff_eq.mp h2
+      have hpos : 0 < n / 2 := by omega
+      have hrec := ih (n / 2) (c2 + 1) c5 hpos
+      have hmul : n / 2 * 2 = n := Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero h2')
+      refine ⟨?_, hrec.2.1, by omega, by omega, by omega⟩
+      rw [← hrec.1, Nat.pow_succ]; grind
+    · split
+      · rename_i _ h5
+        have h5' : n % 5 = 0 := beq_iff_eq.mp h5
+        have hpos : 0 < n / 5 := by omega
+        have hrec := ih (n / 5) c2 (c5 + 1) hpos
+        have hmul : n / 5 * 5 = n := Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero h5')
+        refine ⟨?_, hrec.2.1, by omega, by omega, by omega⟩
+        rw [← hrec.1, Nat.pow_succ]; grind
+      · simp [hn]
+
+private def splitSmallDen (d : Nat) : Nat × Nat × Nat :=
+  let (rem, c2, c5) := strip25Loop d 0 0 10
+  let shift := if c2 ≥ c5 then c2 else c5
+  let mul := (2 ^ (shift - c2)) * (5 ^ (shift - c5))
+  (rem, mul, shift)
+
+private theorem splitSmallDen_spec (d : Nat) (hd : 0 < d) :
+    let r := splitSmallDen d
+    d * r.2.1 = 10 ^ r.2.2 * r.1 ∧ 0 < r.1 ∧ r.1 ≤ d ∧ r.2.2 ≤ 10 ∧ r.2.1 ≤ 9765625 := by
+  unfold splitSmallDen
+  have hs := strip25Loop_spec d 0 0 10 hd
+  generalize strip25Loop d 0 0 10 = p at hs ⊢
+  obtain ⟨rem, c2, c5⟩ := p
+  obtain ⟨heq, hpos, hle, hc2, hc5⟩ := hs
+  simp only [Nat.pow_zero, Nat.mul_one] at heq hc2 hc5
+  dsimp only
+  have hsh_le : (if c2 ≥ c5 then c2 else c5) ≤ 10 := by split <;> omega
+  have h10 : 10 ^ (if c2 ≥ c5 then c2 else c5) =
+      2 ^ (if c2 ≥ c5 then c2 else c5) * 5 ^ (if c2 ≥ c5 then c2 else c5) := by
+    rw [show (10 : Nat) = 2 * 5 by decide, Nat.mul_pow]
+  have hpow : d * (2 ^ ((if c2 ≥ c5 then c2 else c5) - c2) * 5 ^ ((if c2 ≥ c5 then c2 else c5) - c5)) =
+      10 ^ (if c2 ≥ c5 then c2 else c5) * rem := by
+    rw [h10, heq]
+    have h2 : 2 ^ c2 * 2 ^ ((if c2 ≥ c5 then c2 else c5) - c2) = 2 ^ (if c2 ≥ c5 then c2 else c5) := by
+      rw [← Nat.pow_add]; congr 1; split <;> omega
+    have h5 : 5 ^ c5 * 5 ^ ((if c2 ≥ c5 then c2 else c5) - c5) = 5 ^ (if c2 ≥ c5 then c2 else c5) := by
+      rw [← Nat.pow_add]; congr 1; split <;> omega
+    grind
+  have hmul_le : 2 ^ ((if c2 ≥ c5 then c2 else c5) - c2) * 5 ^ ((if c2 ≥ c5 then c2 else c5) - c5) ≤ 9765625 := by
+    split
+    · rename_i hge
+      have h5 : c2 - c5 ≤ 10 := by omega
+      have : 5 ^ (c2 - c5) ≤ 5 ^ 10 := Nat.pow_le_pow_right (by decide) h5
+      simp only [Nat.sub_self, Nat.pow_zero, Nat.one_mul]
+      exact Nat.le_trans this (by decide)
+    · rename_i hlt
+      have h2 : c5 - c2 ≤ 10 := by omega
+      have : 2 ^ (c5 - c2) ≤ 2 ^ 10 := Nat.pow_le_pow_right (by decide) h2
+      simp only [Nat.sub_self, Nat.pow_zero, Nat.mul_one]
+      exact Nat.le_trans this (by decide)
+  exact ⟨hpow, hpos, hle, hsh_le, hmul_le⟩
+
+private theorem int64_val_zero_iff (m : Int64) (e : Int32) :
+    (m.toInt : Rat) * (10 : Rat) ^ e.toInt = 0 ↔ m = Decimal.i64Zero := by
+  have h10 : (10 : Rat) ^ e.toInt ≠ 0 := Rat.ne_of_gt (Rat.zpow_pos (by decide : (0 : Rat) < 10))
+  constructor
+  · intro h
+    rcases Rat.mul_eq_zero.1 h with hm | h0
+    · have hmi : m.toInt = 0 := by exact_mod_cast hm
+      exact Int64.toInt_inj.mp (by rw [hmi, Decimal.i64Zero_eq]; decide)
+    · exact absurd h0 h10
+  · intro h; rw [h, Decimal.i64Zero_eq]; simp
+
 /-- **Exact quotient**: dimensions divide, units divide, and the quotient of the amounts is split by `split` into a decimal
 amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km/h`, `1 km ÷ 3 min` is `1 km/min×1/3`
 (exactly `20 km/h`). Only a zero divisor has no quotient (`divide_divisionByZero`, `divide_ok`). -/
-def divide (x : Quantity a κ₁) (y : Quantity b κ₂) : Outcome (Quantity (a.div b)) :=
-  if y.amount.val = 0 then .error .divisionByZero else
-  let s := split (x.amount.val / y.amount.val)
-  .ok (make s.1 ⟨(x.unit.div y.unit).times s.2,
-    by simp [QUnit'.times, QUnit'.div_dimension, x.dimension_eq, y.dimension_eq]⟩)
+@[no_expose] def divide (x : Quantity a κ₁) (y : Quantity b κ₂) : Outcome (Quantity (a.div b)) :=
+  match x, y with
+  | .mkSmall ux mx ex hdx _ _ _, .mkSmall uy my ey hdy _ _ _ =>
+    if my = Decimal.i64Zero then .error .divisionByZero
+    else if hcond : (-200000000 : Int64) ≤ mx ∧ mx ≤ (200000000 : Int64) ∧
+        (1 : Int64) ≤ my ∧ my ≤ (1000 : Int64) ∧
+        (-500000000 : Int32) ≤ ex ∧ ex ≤ (500000000 : Int32) ∧
+        (-500000000 : Int32) ≤ ey ∧ ey ≤ (500000000 : Int32) then
+      let uDiv : QUnit' := ux.div uy
+      have hdu : uDiv.dimension = a.div b := by simp [uDiv, QUnit'.div_dimension, hdx, hdy]
+      let myN : Nat := my.toInt.toNat
+      let sd := splitSmallDen myN
+      let rem := sd.1
+      let mul := sd.2.1
+      let shift := sd.2.2
+      let g := Nat.gcd mx.toInt.natAbs rem
+      let g' := if g == 0 then 1 else g
+      let rem' := rem / g'
+      let mx' : Int64 := mx / Int64.ofInt (g' : Int)
+      let num' : Int64 := mx' * Int64.ofInt (mul : Int)
+      let ne : Int32 := ex - ey - Int32.ofInt (shift : Int)
+      if hrem1 : rem' = 1 then
+        .ok (makeSmallFast num' ne ⟨uDiv, hdu⟩)
+      else
+        let hpos : (0 : Rat) < (1 : Rat) / (rem' : Rat) := by
+          have : 0 < rem' := by
+            have hmy1 : 1 ≤ my.toInt := Int64.le_iff_toInt_le.mp hcond.2.2.1
+            have hs := splitSmallDen_spec myN (by omega)
+            have hdvd : g' ∣ rem := by
+              dsimp only [g']; split
+              · exact Nat.one_dvd rem
+              · exact Nat.gcd_dvd_right _ _
+            have hgpos : 0 < g' := by
+              dsimp only [g']; split
+              · omega
+              · exact Nat.gcd_pos_of_pos_right _ hs.2.1
+            exact Nat.div_pos (Nat.le_of_dvd hs.2.1 hdvd) hgpos
+          rw [Rat.div_def]; exact Rat.mul_pos (by decide) (Rat.inv_pos.2 (by exact_mod_cast this))
+        .ok (makeSmallFast num' ne ⟨uDiv.times ⟨(1 : Rat) / (rem' : Rat), hpos⟩, by simp [QUnit'.times, hdu]⟩)
+    else
+      let s := split (x.amount.val / y.amount.val)
+      .ok (make s.1 ⟨(x.unit.div y.unit).times s.2,
+        by simp [QUnit'.times, QUnit'.div_dimension, x.dimension_eq, y.dimension_eq]⟩)
+  | _, _ =>
+    if y.amount.val = 0 then .error .divisionByZero else
+    let s := split (x.amount.val / y.amount.val)
+    .ok (make s.1 ⟨(x.unit.div y.unit).times s.2,
+      by simp [QUnit'.times, QUnit'.div_dimension, x.dimension_eq, y.dimension_eq]⟩)
 
 theorem value_zero_iff (y : Quantity b κ₂) : y.value = 0 ↔ y.amount.val = 0 := by
   have hf := Rat.ne_of_gt y.unit.pos
@@ -2144,29 +2276,162 @@ theorem value_zero_iff (y : Quantity b κ₂) : y.value = 0 ↔ y.amount.val = 0
   · intro h; rcases Rat.mul_eq_zero.1 h with h | h; exact h; exact absurd h hf
   · intro h; rw [h]; grind
 
+private theorem int64_div_exact (a : Int64) (g : Nat) (hg1 : 1 ≤ g) (hg2 : g ≤ 1000)
+    (ha : -200000000 ≤ a.toInt ∧ a.toInt ≤ 200000000) (hdvd : g ∣ a.toInt.natAbs) :
+    (a / Int64.ofInt (g : Int)).toInt * (g : Int) = a.toInt ∧
+    -200000000 ≤ (a / Int64.ofInt (g : Int)).toInt ∧ (a / Int64.ofInt (g : Int)).toInt ≤ 200000000 := by
+  have hg64 : (Int64.ofInt (g : Int)).toInt = (g : Int) := by
+    rw [Int64.toInt_ofInt]; exact bmod64_eq (by omega) (by omega)
+  have hb := int_tdiv_bounds a.toInt (g : Int) (by omega) (by omega) (by omega)
+  have hq : (a / Int64.ofInt (g : Int)).toInt = a.toInt.tdiv (g : Int) := by
+    rw [Int64.toInt_div, hg64]; exact bmod64_eq (by omega) (by omega)
+  have hmod0 : a.toInt.tmod (g : Int) = 0 := by
+    have hnat : a.toInt.natAbs % g = 0 := Nat.mod_eq_zero_of_dvd hdvd
+    by_cases h0 : 0 ≤ a.toInt
+    · rw [Int.tmod_eq_emod_of_nonneg h0]
+      have ha_nat : a.toInt = (a.toInt.natAbs : Int) := by omega
+      rw [ha_nat]; exact_mod_cast hnat
+    · have hpos : 0 ≤ -a.toInt := by omega
+      have h1 := Int.tmod_eq_emod_of_nonneg hpos (b := (g : Int))
+      rw [Int.neg_tmod] at h1
+      have ha_nat : -a.toInt = (a.toInt.natAbs : Int) := by omega
+      rw [ha_nat] at h1
+      have h2 : ((a.toInt.natAbs : Int) % (g : Int)) = 0 := by exact_mod_cast hnat
+      omega
+  have hmul : (g : Int) * a.toInt.tdiv (g : Int) + a.toInt.tmod (g : Int) = a.toInt := Int.mul_tdiv_add_tmod a.toInt (g : Int)
+  rw [hmod0, Int.add_zero] at hmul
+  have hle : -200000000 ≤ a.toInt.tdiv (g : Int) ∧ a.toInt.tdiv (g : Int) ≤ 200000000 := by
+    by_cases h0 : 0 ≤ a.toInt.tdiv (g : Int)
+    · have : 1 * a.toInt.tdiv (g : Int) ≤ (g : Int) * a.toInt.tdiv (g : Int) := Int.mul_le_mul_of_nonneg_right (by omega) h0
+      omega
+    · have : (g : Int) * a.toInt.tdiv (g : Int) ≤ 1 * a.toInt.tdiv (g : Int) := Int.mul_le_mul_of_nonpos_right (by omega) (by omega)
+      omega
+  rw [hq]; exact ⟨by rw [Int.mul_comm]; exact hmul, hle.1, hle.2⟩
+
+private theorem divide_fallback_value {x : Quantity a κ₁} {y : Quantity b κ₂} (hy : y.amount.val ≠ 0) :
+    (make (split (x.amount.val / y.amount.val)).1
+      ⟨(x.unit.div y.unit).times (split (x.amount.val / y.amount.val)).2,
+       by simp [QUnit'.times, QUnit'.div_dimension, x.dimension_eq, y.dimension_eq]⟩ : Quantity (a.div b)).value * y.value = x.value := by
+  have hs := split_val (x.amount.val / y.amount.val)
+  have := Rat.ne_of_gt y.unit.pos
+  simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div_factor, QUnit'.ofFactor_factor]
+  generalize split (x.amount.val / y.amount.val) = p at *
+  obtain ⟨d, f⟩ := p
+  simp only at hs ⊢
+  have : d.val * f.1 * y.amount.val = x.amount.val := by rw [hs]; grind
+  grind
+
 theorem divide_value {x : Quantity a κ₁} {y : Quantity b κ₂} {r} (h : divide x y = .ok r) :
     r.value * y.value = x.value := by
-  unfold divide at h
-  split at h
-  · cases h
-  · rename_i hy
-    simp only [Except.ok.injEq] at h; subst h
-    have hs := split_val (x.amount.val / y.amount.val)
-    have := Rat.ne_of_gt y.unit.pos
-    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div_factor, QUnit'.ofFactor_factor]
-    generalize split (x.amount.val / y.amount.val) = p at *
-    obtain ⟨d, f⟩ := p
-    simp only at hs ⊢
-    have : d.val * f.1 * y.amount.val = x.amount.val := by rw [hs]; grind
-    grind
+  match x, y with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1, .mkSmall uy my ey hdy h2 hz2 hnt2 =>
+    simp only [divide] at h
+    split at h
+    · cases h
+    · rename_i hmy0
+      split at h
+      · rename_i hcond
+        have hmx1 : -(200000000 : Int) ≤ mx.toInt := Int64.le_iff_toInt_le.mp hcond.1
+        have hmx2 : mx.toInt ≤ 200000000 := Int64.le_iff_toInt_le.mp hcond.2.1
+        have hmy1 : 1 ≤ my.toInt := Int64.le_iff_toInt_le.mp hcond.2.2.1
+        have hmy2 : my.toInt ≤ 1000 := Int64.le_iff_toInt_le.mp hcond.2.2.2.1
+        have hex1 : -(500000000 : Int) ≤ ex.toInt := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.1
+        have hex2 : ex.toInt ≤ 500000000 := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.2.1
+        have hey1 : -(500000000 : Int) ≤ ey.toInt := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.2.2.1
+        have hey2 : ey.toInt ≤ 500000000 := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.2.2.2
+        have hmyN_eq : (my.toInt.toNat : Int) = my.toInt := by omega
+        have hsd := splitSmallDen_spec my.toInt.toNat (by omega)
+        let rem := (splitSmallDen my.toInt.toNat).1
+        let mul := (splitSmallDen my.toInt.toNat).2.1
+        let shift := (splitSmallDen my.toInt.toNat).2.2
+        obtain ⟨hpow_eq, hrem_pos, hrem_le, hsh_le, hmul_le⟩ := hsd
+        have hg_pos : 0 < Nat.gcd mx.toInt.natAbs rem := Nat.gcd_pos_of_pos_right _ hrem_pos
+        have hg_ne0 : (Nat.gcd mx.toInt.natAbs (splitSmallDen my.toInt.toNat).1 == 0) = false := beq_false_of_ne (Nat.ne_of_gt hg_pos)
+        simp only [hg_ne0, Bool.false_eq_true, ↓reduceIte] at h
+        have hg_le : Nat.gcd mx.toInt.natAbs rem ≤ 1000 := Nat.le_trans (Nat.gcd_le_right _ hrem_pos) (by omega)
+        have hdiv_mx := int64_div_exact mx (Nat.gcd mx.toInt.natAbs rem) hg_pos hg_le ⟨hmx1, hmx2⟩ (Nat.gcd_dvd_left _ _)
+        have hrem_mul : (rem / Nat.gcd mx.toInt.natAbs rem) * Nat.gcd mx.toInt.natAbs rem = rem :=
+          Nat.div_mul_cancel (Nat.gcd_dvd_right _ _)
+        have hmul64 : (Int64.ofInt (mul : Int)).toInt = (mul : Int) := by
+          rw [Int64.toInt_ofInt]; exact bmod64_eq (by omega) (by omega)
+        have hprod_b := Decimal.mul_bound_2e9
+          (show -(2000000000 : Int) ≤ (mx / Int64.ofInt (Nat.gcd mx.toInt.natAbs rem : Int)).toInt ∧
+                (mx / Int64.ofInt (Nat.gcd mx.toInt.natAbs rem : Int)).toInt ≤ 2000000000 by omega)
+          (show -(2000000000 : Int) ≤ (mul : Int) ∧ (mul : Int) ≤ 2000000000 by omega)
+        have hnum : (mx / Int64.ofInt (Nat.gcd mx.toInt.natAbs rem : Int) * Int64.ofInt (mul : Int)).toInt =
+            (mx / Int64.ofInt (Nat.gcd mx.toInt.natAbs rem : Int)).toInt * (mul : Int) := by
+          rw [Int64.toInt_mul, hmul64]; exact bmod64_eq (by omega) (by omega)
+        have hsh32 : (Int32.ofInt (shift : Int)).toInt = (shift : Int) := by
+          rw [Int32.toInt_ofInt]; exact bmod32_eq (by omega) (by omega)
+        have hexey : (ex - ey).toInt = ex.toInt - ey.toInt := by
+          rw [Int32.toInt_sub]; exact bmod32_eq (by omega) (by omega)
+        have hne : (ex - ey - Int32.ofInt (shift : Int)).toInt = ex.toInt - ey.toInt - (shift : Int) := by
+          rw [Int32.toInt_sub, hexey, hsh32]; exact bmod32_eq (by omega) (by omega)
+        have huy_ne : uy.factor ≠ 0 := Rat.ne_of_gt uy.pos
+        have h10sh : ((10 ^ shift : Nat) : Rat) = (10 : Rat) ^ (shift : Int) := by
+          rw [Rat.zpow_natCast]; push_cast; rfl
+        have hpow_rat : (my.toInt : Rat) * (mul : Rat) = (10 : Rat) ^ (shift : Int) * (rem : Rat) := by
+          have h1 : ((my.toInt.toNat * mul : Nat) : Rat) = ((10 ^ shift * rem : Nat) : Rat) := by exact_mod_cast hpow_eq
+          have h2 : (my.toInt.toNat : Rat) = (my.toInt : Rat) := by exact_mod_cast hmyN_eq
+          push_cast at h1; rw [h2, ← Rat.zpow_natCast] at h1; exact h1
+        have hrem_rat : ((rem / Nat.gcd mx.toInt.natAbs rem : Nat) : Rat) * (Nat.gcd mx.toInt.natAbs rem : Rat) = (rem : Rat) := by
+          exact_mod_cast hrem_mul
+        have hmx_rat : ((mx / Int64.ofInt (Nat.gcd mx.toInt.natAbs rem : Int)).toInt : Rat) * (Nat.gcd mx.toInt.natAbs rem : Rat) = (mx.toInt : Rat) := by
+          exact_mod_cast hdiv_mx.1
+        have hrem'_pos : 0 < rem / Nat.gcd mx.toInt.natAbs rem :=
+          Nat.div_pos (Nat.le_of_dvd hrem_pos (Nat.gcd_dvd_right _ _)) hg_pos
+        have hrem'_ne : ((rem / Nat.gcd mx.toInt.natAbs rem : Nat) : Rat) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt hrem'_pos)
+        have h10e : (10 : Rat) ^ (ex.toInt - ey.toInt - (shift : Int)) * (10 : Rat) ^ ey.toInt * (10 : Rat) ^ (shift : Int) = (10 : Rat) ^ ex.toInt := by
+          rw [← ten_zpow_add, ← ten_zpow_add]; congr 1; omega
+        split at h
+        · rename_i hrem1
+          simp only [Except.ok.injEq] at h; subst h
+          rw [makeSmallFast_value, hnum, hne]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.div_factor]
+          rw [hrem1] at hrem_rat; push_cast at hrem_rat ⊢
+          grind
+        · simp only [Except.ok.injEq] at h; subst h
+          rw [makeSmallFast_value, hnum, hne]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.times, QUnit'.ofFactor_factor, QUnit'.div_factor]
+          push_cast
+          grind
+      · simp only [Except.ok.injEq] at h; subst h
+        exact divide_fallback_value (fun hz => hmy0 ((int64_val_zero_iff my ey).mp hz))
+  | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. =>
+    simp only [divide] at h
+    split at h
+    · cases h
+    · rename_i hy; simp only [Except.ok.injEq] at h; subst h; exact divide_fallback_value hy
 
 theorem divide_divisionByZero {x : Quantity a κ₁} {y : Quantity b κ₂} :
     divide x y = .error .divisionByZero ↔ y.value = 0 := by
-  rw [value_zero_iff]; unfold divide; split <;> simp_all
+  rw [value_zero_iff]
+  match x, y with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1, .mkSmall uy my ey hdy h2 hz2 hnt2 =>
+    simp only [divide]
+    show (if my = Decimal.i64Zero then _ else _) = _ ↔ (my.toInt : Rat) * (10 : Rat) ^ ey.toInt = 0
+    rw [int64_val_zero_iff]
+    split
+    · rename_i h0; simp [h0]
+    · rename_i hne
+      split
+      · split <;> (try split) <;> simp [Decimal.i64Zero] <;> exact hne
+      · simp only [reduceCtorEq, false_iff]; exact hne
+  | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. =>
+    simp only [divide]; split <;> simp_all
 
 /-- **A quotient for every divisor but zero**: no other reason. -/
 theorem divide_ok {x : Quantity a κ₁} {y : Quantity b κ₂} (h : y.value ≠ 0) : ∃ r, divide x y = .ok r := by
-  rw [Ne, value_zero_iff] at h; unfold divide; simp [h]
+  rw [Ne, value_zero_iff] at h
+  match x, y with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1, .mkSmall uy my ey hdy h2 hz2 hnt2 =>
+    have hne : my ≠ Decimal.i64Zero := fun hz => h ((int64_val_zero_iff my ey).mpr hz)
+    simp only [divide, hne, ↓reduceIte]
+    split
+    · split <;> (try split) <;> exact ⟨_, rfl⟩
+    · exact ⟨_, rfl⟩
+  | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. =>
+    simp only [divide, h, ↓reduceIte]; exact ⟨_, rfl⟩
 
 /-- An integer power with no bound on its size: see `pow`. -/
 def powWithin (x : Quantity k κ) : (n : Int) → Outcome (Quantity (k.zpow n))

@@ -112,10 +112,52 @@ theorem translate_difference {p q r : Point k} (h : translate q (difference p q)
 
 theorem difference_self (p : Point k) : (difference p p).value = 0 := by rw [value_difference]; grind
 
+def sameLowest (s1 s2 : Scale k) : Bool :=
+  match s1.lowest, s2.lowest with
+  | none, _ => true
+  | some _, none => false
+  | some l1, some l2 => decide (l1.equiv l2)
+
+private theorem admits_of_sameLowest {s1 s2 : Scale k} {v : Rat}
+    (h : sameLowest s1 s2 = true) (ha : s2.admits v = true) : s1.admits v = true := by
+  unfold sameLowest at h
+  unfold Scale.admits at ha ⊢
+  cases h1 : s1.lowest with
+  | none => rfl
+  | some l1 =>
+    cases h2 : s2.lowest with
+    | none => simp [h1, h2] at h
+    | some l2 =>
+      simp only [h1, h2] at h ha ⊢
+      have heq : l1.equiv l2 := of_decide_eq_true h
+      rw [Quantity.equiv] at heq; rw [heq]; exact ha
+
 /-- **Converts to another scale**, exactly: `nonTerminating` when the offset has no decimal amount there,
 `outOfDomain` below the other scale's lowest. -/
 def convert (p : Point k) (s : Scale k) : Outcome (Point k) :=
-  if s.origin.unit == s.unit.1 then
+  if hlow : sameLowest s p.scale = true then
+    if s.origin.unit == s.unit.1 then
+      match hconv : p.absolute.convert s.unit with
+      | .error e => .error e
+      | .ok absS =>
+        let off := absS - s.origin
+        .ok ⟨s, off, by
+          have hval : off.value + s.origin.value = p.offset.value + p.scale.origin.value := by
+            have hc := (convert_value hconv).1
+            simp only [off, value_sub, hc, value_absolute]; grind
+          rw [hval]
+          exact admits_of_sameLowest hlow p.admitted⟩
+    else
+      match hconv : (p.absolute - s.origin).convert s.unit with
+      | .error e => .error e
+      | .ok off =>
+        .ok ⟨s, off, by
+          have hval : off.value + s.origin.value = p.offset.value + p.scale.origin.value := by
+            have hc := (convert_value hconv).1
+            simp only [hc, value_sub, value_absolute]; grind
+          rw [hval]
+          exact admits_of_sameLowest hlow p.admitted⟩
+  else if s.origin.unit == s.unit.1 then
     (p.absolute.convert s.unit).bind fun absS => ofOffset? s (absS - s.origin)
   else
     ((p.absolute - s.origin).convert s.unit).bind (ofOffset? s ·)
@@ -124,23 +166,39 @@ theorem convert_absolute {p r : Point k} {s : Scale k} (h : p.convert s = .ok r)
     r.absolute.value = p.absolute.value ∧ r.scale = s := by
   unfold convert at h
   split at h
-  · cases e : p.absolute.convert s.unit with
-    | error _ => rw [e] at h; cases h
-    | ok absS =>
-      rw [e] at h
-      obtain ⟨h1, h2⟩ := ofOffset_ok h
-      have := (convert_value e).1
-      refine ⟨?_, h1⟩
-      rw [value_absolute, h1, h2, value_sub, this]; grind
-  · cases e : (p.absolute - s.origin).convert s.unit with
-    | error _ => rw [e] at h; cases h
-    | ok o =>
-      rw [e] at h
-      obtain ⟨h1, h2⟩ := ofOffset_ok h
-      have := (convert_value e).1
-      refine ⟨?_, h1⟩
-      rw [value_absolute, h1, h2]
-      rw [this, value_sub]; grind
+  · split at h
+    · split at h
+      · cases h
+      · rename_i absS hconv
+        simp only [Except.ok.injEq] at h; subst h
+        have hc := (convert_value hconv).1
+        refine ⟨?_, rfl⟩
+        simp only [value_absolute, value_sub, hc]; grind
+    · split at h
+      · cases h
+      · rename_i off hconv
+        simp only [Except.ok.injEq] at h; subst h
+        have hc := (convert_value hconv).1
+        refine ⟨?_, rfl⟩
+        simp only [value_absolute, hc, value_sub]; grind
+  · split at h
+    · cases e : p.absolute.convert s.unit with
+      | error _ => rw [e] at h; cases h
+      | ok absS =>
+        rw [e] at h
+        obtain ⟨h1, h2⟩ := ofOffset_ok h
+        have := (convert_value e).1
+        refine ⟨?_, h1⟩
+        rw [value_absolute, h1, h2, value_sub, this]; grind
+    · cases e : (p.absolute - s.origin).convert s.unit with
+      | error _ => rw [e] at h; cases h
+      | ok o =>
+        rw [e] at h
+        obtain ⟨h1, h2⟩ := ofOffset_ok h
+        have := (convert_value e).1
+        refine ⟨?_, h1⟩
+        rw [value_absolute, h1, h2]
+        rw [this, value_sub]; grind
 
 /-- Converts to another scale, rounding the amount to `decimals` decimals: `outOfDomain` when the rounded point
 falls below the scale's lowest (`-459.67 °F` rounded to `-460 °F`). -/
