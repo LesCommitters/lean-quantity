@@ -1170,6 +1170,30 @@ theorem fastPow5Nat_eq (e : Nat) (h : e < fastPow5Nat.size) : fastPow5Nat[e] = 5
   | 15, _ => rfl | 16, _ => rfl | 17, _ => rfl | 18, _ => rfl
   | _ + 19, h => exact absurd h (by simp [fastPow5Nat])
 
+/-- Strip common factors of 2 from `(m, 2^e2)` in pure `Nat` arithmetic. -/
+def reduce2 (m e2 : Nat) : Nat × Nat :=
+  match e2 with
+  | 0 => (m, 0)
+  | e + 1 => if m % 2 == 0 then reduce2 (m / 2) e else (m, e + 1)
+
+theorem reduce2_spec (m e2 : Nat) :
+    (reduce2 m e2).1 * 2 ^ (e2 - (reduce2 m e2).2) = m ∧ (reduce2 m e2).2 ≤ e2 ∧
+    ((reduce2 m e2).2 = 0 ∨ (reduce2 m e2).1 % 2 ≠ 0) := by
+  induction e2 generalizing m with
+  | zero => simp [reduce2]
+  | succ e ih =>
+    unfold reduce2
+    by_cases h2 : m % 2 = 0
+    · simp only [h2, beq_self_eq_true, ↓reduceIte]
+      have hdiv : m / 2 * 2 = m := Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero h2)
+      have ⟨hm, hle, hor⟩ := ih (m / 2)
+      refine ⟨?_, by omega, hor⟩
+      have heq : e + 1 - (reduce2 (m / 2) e).2 = (e - (reduce2 (m / 2) e).2) + 1 := by omega
+      rw [heq, Nat.pow_succ, ← Nat.mul_assoc, hm, hdiv]
+    · have h2b : (m % 2 == 0) = false := beq_false_of_ne h2
+      simp only [h2b, Bool.false_eq_true, ↓reduceIte, Nat.sub_self, Nat.pow_zero, Nat.mul_one]
+      exact ⟨trivial, Nat.le_refl _, Or.inr h2⟩
+
 /-- Strip common factors of 5 from `(m, 5^e5)` in pure `Nat` arithmetic. -/
 def reduce5 (m e5 : Nat) : Nat × Nat :=
   match e5 with
@@ -1293,9 +1317,84 @@ def fastDecimal (signedM : Int) (frac : Nat) : Decimal :=
               rw [this]; push_cast; rfl
             rw [hs, hm]; push_cast; grind⟩⟩
     else
-      ⟨Rat.divInt signedM (fastPow10Nat[frac] : Int), by
-        refine ⟨signedM, frac, ?_⟩
-        rw [Rat.divInt_eq_div, fastPow10Nat_eq frac h]; push_cast; rfl⟩
+      let p2 := reduce2 m0 frac
+      let m1 := p2.1
+      let e2 := p2.2
+      let p5 := reduce5 m1 frac
+      let m2 := p5.1
+      let e5 := p5.2
+      have hs2 := reduce2_spec m0 frac
+      have hs5 := reduce5_spec m1 frac
+      have he5lt : e5 < fastPow5Nat.size := by
+        dsimp only [e5, p5]
+        have : fastPow10Nat.size = 19 := rfl
+        have : fastPow5Nat.size = 19 := rfl
+        have := hs5.2.1
+        omega
+      let d := (1 <<< e2) * fastPow5Nat[e5]
+      let snum : Int := if signedM < 0 then -(m2 : Int) else (m2 : Int)
+      have h5eq : fastPow5Nat[e5] = 5 ^ e5 := fastPow5Nat_eq e5 he5lt
+      let r : Rat := {
+        num := snum
+        den := d
+        den_nz := by
+          have hsh : 1 <<< e2 = 2 ^ e2 := by simp [Nat.shiftLeft_eq]
+          dsimp only [d]; rw [hsh, h5eq]; exact Nat.mul_ne_zero (pow2_ne_zero e2) (pow5_ne_zero e5)
+        reduced := by
+          have hsh : 1 <<< e2 = 2 ^ e2 := by simp [Nat.shiftLeft_eq]
+          have hsn : snum.natAbs = m2 := by dsimp only [snum]; split <;> simp
+          dsimp only [d]; rw [hsn, hsh, h5eq]
+          have c2 : Nat.Coprime m2 (2 ^ e2) := match hs2.2.2 with
+            | Or.inl he0 => by dsimp only [e2, p2]; rw [he0]; simp [Nat.Coprime]
+            | Or.inr hm1_odd =>
+              have hm2_odd : m2 % 2 ≠ 0 := by
+                intro hev
+                have hmul : (m2 * 5 ^ (frac - e5)) % 2 = 0 := by rw [Nat.mul_mod, hev]; simp
+                rw [hs5.1] at hmul; exact hm1_odd hmul
+              (coprime_two_of_mod m2 hm2_odd).pow_right e2
+          have c5 : Nat.Coprime m2 (5 ^ e5) := match hs5.2.2 with
+            | Or.inl he0 => by dsimp only [e5, p5]; rw [he0]; simp [Nat.Coprime]
+            | Or.inr hm5 => (coprime_five_of_mod m2 hm5).pow_right e5
+          exact c2.mul_right c5
+      }
+      ⟨r, ⟨signedM, frac, by
+        rw [rat_eq_num_div_den r]; dsimp only [r, d, snum]
+        have hsh : 1 <<< e2 = 2 ^ e2 := by simp [Nat.shiftLeft_eq]
+        rw [hsh, h5eq]
+        have h10nat : 10 ^ frac = (2 ^ e2 * 5 ^ e5) * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by
+          have h2p : 2 ^ e2 * 2 ^ (frac - e2) = 2 ^ frac := by rw [← Nat.pow_add, Nat.add_sub_of_le hs2.2.1]
+          have h5p : 5 ^ e5 * 5 ^ (frac - e5) = 5 ^ frac := by rw [← Nat.pow_add, Nat.add_sub_of_le hs5.2.1]
+          calc 10 ^ frac = (2 * 5) ^ frac := rfl
+            _ = 2 ^ frac * 5 ^ frac := Nat.mul_pow 2 5 frac
+            _ = (2 ^ e2 * 2 ^ (frac - e2)) * (5 ^ e5 * 5 ^ (frac - e5)) := by rw [h2p, h5p]
+            _ = (2 ^ e2 * 5 ^ e5) * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by grind
+        have h10 : (10 : Rat) ^ frac = ((2 : Rat) ^ e2 * (5 : Rat) ^ e5) * ((2 : Rat) ^ (frac - e2) * (5 : Rat) ^ (frac - e5)) := by
+          have := congrArg (fun x : Nat => (x : Rat)) h10nat; push_cast at this; exact this
+        have hmnat : m0 = m2 * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by
+          have h1 := hs2.1
+          have h2 := hs5.1
+          calc m0 = m1 * 2 ^ (frac - e2) := h1.symm
+            _ = (m2 * 5 ^ (frac - e5)) * 2 ^ (frac - e2) := by rw [h2]
+            _ = m2 * (2 ^ (frac - e2) * 5 ^ (frac - e5)) := by
+              rw [Nat.mul_assoc, Nat.mul_comm (5 ^ (frac - e5))]
+        have hm : (m0 : Rat) = (m2 : Rat) * ((2 : Rat) ^ (frac - e2) * (5 : Rat) ^ (frac - e5)) := by
+          have := congrArg (fun x : Nat => (x : Rat)) hmnat; push_cast at this; exact this
+        have h2ne : (2 : Rat) ^ e2 ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
+        have h5ne : (5 : Rat) ^ e5 ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
+        have h2rne : (2 : Rat) ^ (frac - e2) ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
+        have h5rne : (5 : Rat) ^ (frac - e5) ≠ 0 := Rat.ne_of_gt (Rat.pow_pos (by decide))
+        rw [h10]
+        split
+        · rename_i hneg
+          have hs : (signedM : Rat) = -(m0 : Rat) := by
+            have : signedM = -(m0 : Int) := by dsimp only [m0]; omega
+            rw [this]; push_cast; rfl
+          rw [hs, hm]; push_cast; grind
+        · rename_i hpos
+          have hs : (signedM : Rat) = (m0 : Rat) := by
+            have : signedM = (m0 : Int) := by dsimp only [m0]; omega
+            rw [this]; push_cast; rfl
+          rw [hs, hm]; push_cast; grind⟩⟩
   else Decimal.make signedM (-(frac : Int))
 
 /-- Tail-recursive ASCII digit scanner: compiles to an unboxed loop with zero state-monad tuple boxing. -/
