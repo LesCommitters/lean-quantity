@@ -280,10 +280,26 @@ instance (x y : Quantity k κ) : Decidable (x ≤ y) :=
     decidable_of_iff (x.amount ≤ y.amount) (value_le_of_same_factor hf).symm
   else
     inferInstanceAs (Decidable (x.value ≤ y.value))
-/-- Comparison by value (zero-`Rat` fast path when units share the same factor). -/
+/-- Comparison by value (zero-`Rat` fast paths when units match or one is base with integer/metric factor). -/
 def compareValue (x y : Quantity k κ) : Ordering :=
   if x.unit.factor = y.unit.factor then
     x.amount.cmp y.amount
+  else if y.unit.factor = 1 && x.unit.factor.den = 1 then
+    let f := x.unit.factor.num
+    let xInY := if f = 1000 then x.amount.scalePow10 3
+      else if f = 100 then x.amount.scalePow10 2
+      else if f = 10 then x.amount.scalePow10 1
+      else if f = 1000000 then x.amount.scalePow10 6
+      else x.amount * Decimal.ofInt f
+    xInY.cmp y.amount
+  else if x.unit.factor = 1 && y.unit.factor.den = 1 then
+    let f := y.unit.factor.num
+    let yInX := if f = 1000 then y.amount.scalePow10 3
+      else if f = 100 then y.amount.scalePow10 2
+      else if f = 10 then y.amount.scalePow10 1
+      else if f = 1000000 then y.amount.scalePow10 6
+      else y.amount * Decimal.ofInt f
+    x.amount.cmp yInX
   else
     let xv := x.value
     let yv := y.value
