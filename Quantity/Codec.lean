@@ -2071,7 +2071,12 @@ def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (m
       else
         let symLen := len - symStart
         if symLen ≤ 8 && c.shortKeys.size == 64 then
-          let pk := packCleanShortSym t symStart 0 0
+          let pk : UInt64 :=
+            if h1 : symLen = 1 then
+              let ch := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
+              if ch == 47 || ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then 0
+              else ch.toUInt64
+            else packCleanShortSym t symStart 0 0
           if pk != 0 then
             let slot := shortSymSlot pk
             if hsk : slot < c.shortKeys.size then
@@ -2102,7 +2107,7 @@ def stripAndFinishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i :
 def scanFracFastDecode (c : @& Compiled) (t : @& String) (intDigits : Nat) (fracStart : Nat) (neg : Bool) (i : Nat) (mant : UInt64) : Except ReadReason Decoded :=
   if h : i < t.utf8ByteSize then
     let ch := t.getUTF8Byte ⟨i⟩ h
-    if ch ≥ 48 && ch ≤ 57 then
+    if ch - 48 < 10 then
       scanFracFastDecode c t intDigits fracStart neg (i + 1) (mant * 10 + (ch - 48).toUInt64)
     else
       let fc := i - fracStart
@@ -2124,7 +2129,7 @@ termination_by t.utf8ByteSize - i
 def scanIntFastDecode (c : @& Compiled) (t : @& String) (i0 : Nat) (fch : UInt8) (neg : Bool) (i : Nat) (mant : UInt64) : Except ReadReason Decoded :=
   if h : i < t.utf8ByteSize then
     let ch := t.getUTF8Byte ⟨i⟩ h
-    if ch ≥ 48 && ch ≤ 57 then
+    if ch - 48 < 10 then
       scanIntFastDecode c t i0 fch neg (i + 1) (mant * 10 + (ch - 48).toUInt64)
     else
       let intDigits := i - i0
