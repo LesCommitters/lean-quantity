@@ -1128,8 +1128,79 @@ def Codec.exactMap (v : Vocabulary) : Std.HashMap String String :=
 def Codec.foldedMap (v : Vocabulary) : Std.HashMap String String :=
   (v.jargon.map (·.1)).foldl (fun m x => if m.contains (x.map Reader.foldCase) then m else m.insert (x.map Reader.foldCase) x) {}
 
-def readTextWith (v : Vocabulary) (n : Notation) (exact folded : Std.HashMap String String) (t : String) :
+/-- Zero-backtracking ASCII fast path for `<sign><digits[.frac]> <symbol>` (exact agreement with `readTextWith`).
+Returns `none` to fall back to the full Unicode/compound/fraction/grouped grammar parser. -/
+def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') (t : String) : Option Decoded := Id.run do
+  let bytes := t.toUTF8
+  let len := bytes.size
+  if len == 0 || len > n.read.maximumLength then return none
+  if n.decimal.val ≥ 128 || n.group.isSome || n.position == .before || n.negative == .parentheses ||
+      n.read.anyCase || n.precision.isSome || !n.precisionBy.isEmpty || n.space != " " then
+    return none
+  let decB : UInt8 := n.decimal.val.toUInt8
+  let mut i : Nat := 0
+  let mut neg : Bool := false
+  let b0 := bytes[0]!
+  if b0 == 45 then -- '-'
+    neg := true
+    i := 1
+  else if b0 == 43 then -- '+'
+    if !n.read.plus then return none
+    i := 1
+  if i ≥ len then return none
+  let fch := bytes[i]!
+  if fch < 48 || fch > 57 then return none
+  let intStart := i
+  let mut mant : Nat := (fch - 48).toNat
+  i := i + 1
+  while i < len do
+    let ch := bytes[i]!
+    if ch < 48 || ch > 57 then break
+    mant := mant * 10 + (ch - 48).toNat
+    i := i + 1
+  let intDigits := i - intStart
+  if intDigits > 18 then return none
+  if !n.read.leadingZeros && intDigits > 1 && fch == 48 then return none
+  let mut frac : Nat := 0
+  if i < len && bytes[i]! == decB then
+    i := i + 1
+    let fracStart := i
+    while i < len do
+      let ch := bytes[i]!
+      if ch < 48 || ch > 57 then break
+      mant := mant * 10 + (ch - 48).toNat
+      i := i + 1
+    frac := i - fracStart
+    if frac == 0 || intDigits + frac > 18 then return none
+  let signedM : Int := if neg then -(mant : Int) else (mant : Int)
+  if i == len then
+    if !n.read.unitless then return none
+    let q : Quantity Dimension.one none := Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨QUnit'.one, rfl⟩
+    return some ⟨Dimension.one, none, q⟩
+  -- Require single space followed by a plain ASCII single-symbol unit (no '/', '^', '*', ' ', non-ASCII)
+  if bytes[i]! != 32 then return none
+  i := i + 1
+  if i ≥ len then return none
+  let mut j := i
+  while j < len do
+    let ch := bytes[j]!
+    if ch ≥ 128 || ch == 32 || ch == 47 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then
+      return none
+    j := j + 1
+  let sym := String.fromUTF8! (bytes.extract i len)
+  match units.get? sym with
+  | none => none
+  | some u =>
+    if u.dimension.entries.any (fun (_, e) => e.natAbs > n.read.maximumExponent) then return none
+    let kind := v.kindOf? sym
+    let q : Quantity u.dimension kind := (Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨u, rfl⟩).adopt
+    some ⟨u.dimension, kind, q⟩
+
+def readTextWith (v : Vocabulary) (n : Notation) (exact folded : Std.HashMap String String)
+    (units : Std.HashMap String QUnit' := {}) (t : String) :
     Except ReadReason Decoded := do
+  if !units.isEmpty then
+    if let some d := readSimpleFast v n units t then return d
   let s := t.toList.toArray
   if s.size > n.read.maximumLength then throw .range
   if s.any Reader.otherDigit then throw .digits
@@ -1171,7 +1242,7 @@ def readTextWith (v : Vocabulary) (n : Notation) (exact folded : Std.HashMap Str
     throw ((semantic.find? reasons.contains).getD (reasons.headD .syntax))
 
 def readText (v : Vocabulary) (n : Notation) (t : String) : Except ReadReason Decoded :=
-  readTextWith v n (Codec.exactMap v) (Codec.foldedMap v) t
+  readTextWith v n (Codec.exactMap v) (Codec.foldedMap v) {} t
 
 /-- Reads a quantity with a codec (`look` is kept for compiled codecs; the reader builds its own tables). -/
 def decodeWith (_look : String → Option QUnit') (c : Codec) (text : String) : Except ReadReason Decoded :=
@@ -1455,7 +1526,8 @@ end Writer
 /-- **Writes a value** with precomputed symbol tables (`Compiled.encode` builds these once). -/
 def writeTextWith (v : Vocabulary) (n : Notation) (d : Dimension) (val : Rat) (kind : Option String := none)
     (reader : Vocabulary := v) (paired : Bool := false) (readerStyle : Notation := n)
-    (names : List (String × QUnit')) (exact folded : Std.HashMap String String) :
+    (names : List (String × QUnit')) (exact folded : Std.HashMap String String)
+    (units : Std.HashMap String QUnit' := {}) (baseNames : Std.HashMap (Dimension × Option String) String := {}) :
     Except WriteReason String := do
   -- a pair writes only the symbols its decoder reads as the very unit (D74)
   let ns := if paired then names.filter (fun (t, u) => reader.unit? t == some u) else names
@@ -1463,7 +1535,11 @@ def writeTextWith (v : Vocabulary) (n : Notation) (d : Dimension) (val : Rat) (k
     | some w => w.dimension == u.dimension && w.factor == u.factor
     | none => false
   let admits (t : String) : Bool := match v.kindOf? t with | some k => kind == some k | none => true
-  let baseName := Writer.unitName v ns d kind 1
+  let baseName := if !paired && !baseNames.isEmpty then
+      match baseNames.get? (d, kind) with
+      | some s => some s
+      | none => Writer.unitName v ns d kind 1
+    else Writer.unitName v ns d kind 1
   let (f, name) : Rat × Option String := match n.unit with
     | .base => (1, baseName)
     | .compact =>
@@ -1501,7 +1577,7 @@ def writeTextWith (v : Vocabulary) (n : Notation) (d : Dimension) (val : Rat) (k
   if text.length > n.read.maximumLength then throw .outOfRange
   -- a text its own reader would not read back to the value written is no writing (TW21)
   let written := (match Writer.precisionOf n d a with | some (s, m, _) => Writer.roundTo a s m | none => a) * f
-  match readTextWith reader readerStyle exact folded text with
+  match readTextWith reader readerStyle exact folded units text with
   | .ok ⟨d', _, y⟩ => if d' != d || y.value != written then throw .unreadable
   | .error e => throw (if e == .range then .outOfRange else .unreadable)
   pure text
@@ -1511,7 +1587,7 @@ vocabulary, or a pair's decoder's): its text, or why it has none (TW1 to TW25, D
 def writeText (v : Vocabulary) (n : Notation) (d : Dimension) (val : Rat) (kind : Option String := none)
     (reader : Vocabulary := v) (paired : Bool := false) (readerStyle : Notation := n) :
     Except WriteReason String :=
-  writeTextWith v n d val kind reader paired readerStyle (Writer.names v) (Codec.exactMap reader) (Codec.foldedMap reader)
+  writeTextWith v n d val kind reader paired readerStyle (Writer.names v) (Codec.exactMap reader) (Codec.foldedMap reader) {} {}
 
 /-- An amount in a unit, as text: its decimal, or with `fractions` its reduced fraction; the unit after a space. -/
 def amountIn (amount : Rat) (unit : String) (fractions : Bool) : Except WriteReason String := do
@@ -1562,6 +1638,14 @@ def Codec.unitIndex (c : Codec) : Std.HashMap String QUnit' :=
   let key (s : String) := if c.style.read.anyCase then s.toLower else s
   c.vocabulary.jargon.foldl (fun m (s, u) => if m.contains (key s) then m else m.insert (key s) u) {}
 
+/-- Precomputed base-unit names `(dimension, kind) -> symbol` for O(1) `Compiled.encode`. -/
+def Codec.baseNamesMap (v : Vocabulary) (ns : List (String × QUnit')) : Std.HashMap (Dimension × Option String) String :=
+  ns.foldl (fun m (s, u) =>
+    if u.factor == 1 then
+      let kd := v.kindOf? s
+      if m.contains (u.dimension, kd) then m else m.insert (u.dimension, kd) s
+    else m) {}
+
 /-- **A codec compiled once**: its symbols indexed for reading, its units' symbols for writing. The indexes are
 proved to be the codec's own (`units_eq`), so a compiled codec cannot be forged to read `km` as a time. -/
 structure Compiled where
@@ -1574,17 +1658,20 @@ structure Compiled where
   folded_eq : folded = Codec.foldedMap codec.vocabulary := by rfl
   names : List (String × QUnit') := Writer.names codec.vocabulary
   names_eq : names = Writer.names codec.vocabulary := by rfl
+  baseNames : Std.HashMap (Dimension × Option String) String := Codec.baseNamesMap codec.vocabulary (Writer.names codec.vocabulary)
 
 /-- Compiles a codec: each symbol read by a hash lookup (in any case when the codec reads so), each unit's symbol
 written by one. -/
-def Codec.compile (c : Codec) : Compiled := ⟨c, c.unitIndex, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, Writer.names c.vocabulary, rfl⟩
+def Codec.compile (c : Codec) : Compiled :=
+  let ns := Writer.names c.vocabulary
+  ⟨c, c.unitIndex, rfl, Codec.exactMap c.vocabulary, rfl, Codec.foldedMap c.vocabulary, rfl, ns, rfl, Codec.baseNamesMap c.vocabulary ns⟩
 
 def Compiled.encode (c : Compiled) (x : Quantity k κ) : Except WriteReason String :=
   writeTextWith c.codec.vocabulary c.codec.style x.unit.dimension x.value x.kind
-    c.codec.vocabulary false c.codec.style c.names c.exact c.folded
+    c.codec.vocabulary false c.codec.style c.names c.exact c.folded c.units c.baseNames
 
 def Compiled.decode (c : Compiled) (text : String) : Except ReadReason Decoded :=
-  readTextWith c.codec.vocabulary c.codec.style c.exact c.folded text
+  readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units text
 
 /-- **Reads a quantity of a dimension**: refused when the text is of another. -/
 def decodeAs (c : Codec) (k : Dimension) (text : String) : Except String (Quantity.AnyKind k) := do
