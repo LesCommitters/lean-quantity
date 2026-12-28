@@ -1511,21 +1511,27 @@ def grouped (n : Notation) (ds : String) : String := Id.run do
 
 /-- A non-negative decimal amount's digits: grouped integer, the decimal mark, `atLeast` decimals at least. -/
 def decimalDigits (n : Notation) (a : Rat) (atLeast : Nat) : Option String := Id.run do
+  if atLeast > n.read.maximumLength then return none
+  if a.den == 1 && atLeast == 0 then
+    return some (grouped n (toString a.num.natAbs))
   let mut places := 0
   let mut x := a
-  if atLeast > n.read.maximumLength then return none
   while x.den != 1 do
     if places > n.read.maximumLength then return none
     x := x * 10
     places := places + 1
   let k := max places atLeast
-  let m := (a * Reader.pow10 k).num.natAbs
-  let digits := toString m
-  let digits := String.ofList (List.replicate (k + 1 - min (k + 1) digits.length) '0') ++ digits
-  let cut := digits.length - k
-  let intPart := String.ofList (digits.toList.take cut)
-  let decPart := String.ofList (digits.toList.drop cut)
-  return some (grouped n intPart ++ (if k == 0 then "" else String.singleton n.decimal ++ decPart))
+  let m := if k == places then x.num.natAbs else (a * Reader.pow10 k).num.natAbs
+  let raw := toString m
+  if k == 0 then return some (grouped n raw)
+  let rlen := raw.utf8ByteSize
+  if rlen ≤ k then
+    let pad := String.ofList (List.replicate (k - rlen) '0')
+    return some ("0" ++ String.singleton n.decimal ++ pad ++ raw)
+  let cut := rlen - k
+  let intPart := String.Pos.Raw.extract raw ⟨0⟩ ⟨cut⟩
+  let decPart := String.Pos.Raw.extract raw ⟨cut⟩ ⟨rlen⟩
+  return some (grouped n intPart ++ String.singleton n.decimal ++ decPart)
 
 /-- Whether a rational has a finite decimal. -/
 def finite (a : Rat) : Bool := Id.run do
