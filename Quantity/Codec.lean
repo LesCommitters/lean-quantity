@@ -1430,6 +1430,7 @@ def unitName (v : Vocabulary) (ns : List (String × QUnit')) (d : Dimension) (ki
     if let some (s, _) := cands.find? (fun (_, u) => u.dimension.entries.isEmpty && u.factor == 1) then return some s
     return some ""
   if let some (s, _) := cands.find? (fun (_, u) => u.dimension == d && u.factor == f) then return some s
+  if f == 1 && !ofKind then return some d.print
   let comps := compositions ns d admit
   if f == 1 && ofKind then if let some (_, _, t) := comps.find? (·.1 == 1) then return some t
   if f == 1 then return some d.print
@@ -1496,18 +1497,17 @@ def precisionOf (n : Notation) (d : Dimension) (a : Rat) : Option (Int × Roundi
 /-- Integer digits grouped by the codec's mark. -/
 def grouped (n : Notation) (ds : String) : String := Id.run do
   let some g := n.group | return ds
-  let cs := ds.toList
-  if cs.length ≤ 3 then return ds
-  let len := cs.length
+  let len := ds.utf8ByteSize
+  if len ≤ 3 then return ds
   let indian := n.grouping == .indian
-  let mut out : List Char := []
+  let mut out := ""
   let mut i := 0
-  for ch in cs do
+  for ch in ds.toList do
     let boundary := if indian then i == len - 3 || (i < len - 3 && (len - 3 - i) % 2 == 0) else (len - i) % 3 == 0
-    if i > 0 && boundary then out := out ++ [g]
-    out := out ++ [ch]
+    if i > 0 && boundary then out := out.push g
+    out := out.push ch
     i := i + 1
-  String.ofList out
+  out
 
 /-- A non-negative decimal amount's digits: grouped integer, the decimal mark, `atLeast` decimals at least. -/
 def decimalDigits (n : Notation) (a : Rat) (atLeast : Nat) : Option String := Id.run do
