@@ -626,7 +626,7 @@ def i32Nine : Int32 := 9
 @[inline] def notDiv10 (s : Int64) : Bool :=
   (if s < i64Zero then (-s).toUInt64 else s.toUInt64) % 10 != 0
 
-private theorem int64_toUInt64_toNat_of_nonneg (x : Int64) (h : 0 ≤ x.toInt) : (x.toUInt64.toNat : Int) = x.toInt := by
+theorem int64_toUInt64_toNat_of_nonneg (x : Int64) (h : 0 ≤ x.toInt) : (x.toUInt64.toNat : Int) = x.toInt := by
   have h1 : x.toInt = x.toBitVec.toInt := rfl
   have h2 : x.toUInt64.toNat = x.toBitVec.toNat := rfl
   have hlt := x.toBitVec.isLt
@@ -635,6 +635,15 @@ private theorem int64_toUInt64_toNat_of_nonneg (x : Int64) (h : 0 ≤ x.toInt) :
   have hmod : (x.toBitVec.toNat : Int) % (2 ^ 64 : Nat) = (x.toBitVec.toNat : Int) := Int.emod_eq_of_lt (by omega) (by omega)
   rw [hmod] at h ⊢
   split at h <;> split <;> omega
+
+theorem uint64_toInt64_toInt_of_le (a : UInt64) (h : a.toNat < 2 ^ 63) : a.toInt64.toInt = (a.toNat : Int) := by
+  have h1 : a.toInt64.toInt = a.toBitVec.toInt := rfl
+  have h2 : a.toNat = a.toBitVec.toNat := rfl
+  rw [h1, BitVec.toInt_eq_toNat_bmod, Int.bmod_def]
+  have hmod : (a.toBitVec.toNat : Int) % (2 ^ 64 : Nat) = (a.toBitVec.toNat : Int) :=
+    Int.emod_eq_of_lt (by omega) (by rw [← h2]; omega)
+  rw [hmod]
+  split <;> omega
 
 theorem notDiv10_spec {s : Int64} (h : notDiv10 s = true) (hlo : smallNegMLim64 ≤ s) : s.toInt % 10 ≠ 0 := by
   have hlo' : -(4000000000000000000 : Int) ≤ s.toInt := Int64.le_iff_toInt_le.mp hlo

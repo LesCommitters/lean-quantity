@@ -107,6 +107,19 @@ def val (q : FastQuantity) : Rat :=
       some (if x.m < rhs then .lt else if x.m == rhs then .eq else .gt)
     else none
 
+/-- Unchecked fast-loop comparison (returns `Ordering` directly without `Option` allocation when inputs satisfy `InSmall`). -/
+@[inline] def compareUnboxed (x y : FastQuantity) : Ordering :=
+  let ex := x.e + (x.p10.toInt32 - y.p10.toInt32)
+  let ey := y.e
+  if ex == ey then
+    if x.m < y.m then .lt else if x.m == y.m then .eq else .gt
+  else if ey < ex then
+    let lhs := x.m * Decimal.pow10_64_i32 (ex - ey)
+    if lhs < y.m then .lt else if lhs == y.m then .eq else .gt
+  else
+    let rhs := y.m * Decimal.pow10_64_i32 (ey - ex)
+    if x.m < rhs then .lt else if x.m == rhs then .eq else .gt
+
 /-- Unchecked fast-loop addition (returns `⟨m, e, p10⟩` directly without `Option` wrapping when inputs satisfy `InSmall`). -/
 @[inline] def addUnboxed (x y : FastQuantity) : FastQuantity :=
   let shift : Int32 := y.p10.toInt32 - x.p10.toInt32
@@ -164,6 +177,34 @@ theorem val_mul? {x y r : FastQuantity}
       (x.e.toInt + x.p10.toInt) + (y.e.toInt + y.p10.toInt) by omega, ten_zpow_add]
     push_cast; grind
   · simp at h
+
+/-- Unchecked fast-loop multiplication (returns `FastQuantity` directly without `Option` allocation when inputs satisfy `|m| ≤ 2×10^9`). -/
+@[inline] def mulUnboxed (x y : FastQuantity) : FastQuantity :=
+  ⟨x.m * y.m, x.e + y.e + (x.p10.toInt32 + y.p10.toInt32), 0⟩
+
+/-- Exact value preservation of `mulUnboxed` whenever inputs satisfy `|m| ≤ 2×10^9`, `|e| ≤ 10^9`, `|p10| ≤ 18`. -/
+theorem val_mulUnboxed (x y : FastQuantity)
+    (hxm : -2000000000 ≤ x.m.toInt ∧ x.m.toInt ≤ 2000000000)
+    (hym : -2000000000 ≤ y.m.toInt ∧ y.m.toInt ≤ 2000000000)
+    (hxe : -1000000000 ≤ x.e.toInt ∧ x.e.toInt ≤ 1000000000)
+    (hye : -1000000000 ≤ y.e.toInt ∧ y.e.toInt ≤ 1000000000)
+    (hp1 : -18 ≤ x.p10.toInt ∧ x.p10.toInt ≤ 18)
+    (hp2 : -18 ≤ y.p10.toInt ∧ y.p10.toInt ≤ 18) :
+    (x.mulUnboxed y).val = x.val * y.val := by
+  have hprod := Decimal.mul_bound_2e9 hxm hym
+  have hm : (x.m * y.m).toInt = x.m.toInt * y.m.toInt := by
+    rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+  have hp12 : (x.p10.toInt32 + y.p10.toInt32).toInt = x.p10.toInt + y.p10.toInt := by
+    rw [Int32.toInt_add, Int8.toInt_toInt32, Int8.toInt_toInt32]; exact bmod32_eq (by omega) (by omega)
+  have he12 : (x.e + y.e).toInt = x.e.toInt + y.e.toInt := by
+    rw [Int32.toInt_add]; exact bmod32_eq (by omega) (by omega)
+  have hpe : (x.e + y.e + (x.p10.toInt32 + y.p10.toInt32)).toInt =
+      x.e.toInt + y.e.toInt + (x.p10.toInt + y.p10.toInt) := by
+    rw [Int32.toInt_add, he12, hp12]; exact bmod32_eq (by omega) (by omega)
+  simp only [mulUnboxed, val, hm, hpe, Int8.toInt_zero, Int.add_zero]
+  rw [show x.e.toInt + y.e.toInt + (x.p10.toInt + y.p10.toInt) =
+    (x.e.toInt + x.p10.toInt) + (y.e.toInt + y.p10.toInt) by omega, ten_zpow_add]
+  push_cast; grind
 
 end FastQuantity
 
