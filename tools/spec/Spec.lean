@@ -67,7 +67,7 @@ def kelvin : Dimension := (Dimension.parse "K").getD Dimension.one
 /-- An exact positive rational as a quantity of `K`: its numerator in a unit of `1/den K`. -/
 def kelvins (q : Rat) : Quantity kelvin :=
   have h : (0 : Rat) < (q.den : Rat)⁻¹ := Rat.inv_pos.2 (by exact_mod_cast q.den_pos)
-  Quantity.make (Decimal.ofInt q.num) ⟨⟨kelvin, (q.den : Rat)⁻¹, h⟩, rfl⟩
+  Quantity.make (Decimal.ofInt q.num) ⟨QUnit'.ofFactor kelvin (q.den : Rat)⁻¹ h, rfl⟩
 
 structure Env where
   vocabulary : Vocabulary
@@ -149,7 +149,7 @@ def scalesOf (root : System.FilePath) : IO (List (String × Scale kelvin)) := do
     let rat (k : String) : Option Rat := (str? d k).bind ratOf
     let (some f, some o) := (rat "factor", rat "origin") | throw (IO.userError s!"point {sym}")
     if h : 0 < f then
-      let sc : Scale kelvin := { unit := ⟨⟨kelvin, f, h⟩, rfl⟩, origin := kelvins o, symbol := sym, lowest := (rat "lowest").map kelvins }
+      let sc : Scale kelvin := { unit := ⟨QUnit'.ofFactor kelvin f h, rfl⟩, origin := kelvins o, symbol := sym, lowest := (rat "lowest").map kelvins }
       out := out ++ [(sym, sc)]
   return out
 
@@ -347,7 +347,7 @@ partial def argAny (env : Env) : Json → Run Arg
       let ⟨k, _, x⟩ ← readArg env t
       let some f := ratOf ((str? j "in").getD "1") | gap s!"unit factor {j.compress}"
       if h : 0 < f then
-        let u : QUnit k := ⟨⟨k, f, h⟩, rfl⟩
+        let u : QUnit k := ⟨QUnit'.ofFactor k f h, rfl⟩
         match x.convert u with
         | .ok y => return ⟨k, _, y⟩
         | .error _ => gap s!"{t} has no decimal amount in {j.compress}"
@@ -498,7 +498,7 @@ partial def unitOfArg (env : Env) : Json → Run QUnit'
     match (str? j "op").getD "", as.toList with
     | "unitOf", [q] => do
       let x ← argOf env q
-      if h : 0 < x.2.value then pure ⟨x.1, x.2.value, h⟩ else early "out-of-domain"
+      if h : 0 < x.2.value then pure (QUnit'.ofFactor x.1 x.2.value h) else early "out-of-domain"
     | "unitMultiply", [a, b] => return (← unitOfArg env a).mul (← unitOfArg env b)
     | "unitDivide", [a, b] => return (← unitOfArg env a).div (← unitOfArg env b)
     | "unitPow", [a] => do
@@ -681,7 +681,7 @@ def pointOf (env : Env) (sc : Scale kelvin) (t : String) : Run (Point kelvin) :=
   let ⟨k, _, x⟩ ← readArg env s!"{amount} K"
   if k != kelvin then early "malformed"
   have h := Rat.mul_pos sc.unit.1.pos x.unit.pos
-  value (Point.ofOffset? sc (Quantity.make x.amount ⟨⟨kelvin, sc.unit.1.factor * x.unit.factor, h⟩, rfl⟩))
+  value (Point.ofOffset? sc (Quantity.make x.amount ⟨QUnit'.ofFactor kelvin (sc.unit.1.factor * x.unit.factor) h, rfl⟩))
 
 def termOf (env : Env) : Json → Run Term
   | .str t => match pointSymbol env t with

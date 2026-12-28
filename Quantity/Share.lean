@@ -685,11 +685,11 @@ theorem sumByDimension_total (k : Dimension) (xs : List Some) : totalOf k (sumBy
 
 /-- **A unit defined by a quantity** (`1 mi` is `1609.344 m`): `outOfDomain` unless it is positive. -/
 def defineUnit (q : Quantity k κ) : Outcome (QUnit k) :=
-  if h : 0 < q.value then .ok ⟨⟨k, q.value, h⟩, rfl⟩ else .error .outOfDomain
+  if h : 0 < q.value then .ok ⟨QUnit'.ofFactor k q.value h, rfl⟩ else .error .outOfDomain
 
 theorem defineUnit_value {q : Quantity k κ} {u} (h : defineUnit q = .ok u) : (make 1 u).value = q.value := by
   unfold defineUnit at h; split at h
-  · simp only [Except.ok.injEq] at h; subst h; rw [value_make]; simp only [Decimal.val_one, Rat.one_mul]
+  · simp only [Except.ok.injEq] at h; subst h; rw [value_make]; simp only [Decimal.val_one, Rat.one_mul, QUnit'.ofFactor_factor]
   · simp at h
 
 /-- **Whether a quantity of some dimension has a dimension.** -/
@@ -739,7 +739,7 @@ def normalOf (k : Dimension) (v : Rat) : Quantity k κ :=
     obtain ⟨e, -⟩ := strip25_spec v.den
     have : q ≠ 0 := by intro h0; simp only [q] at h0; rw [h0, Nat.mul_zero] at e; exact Nat.ne_of_gt v.den_pos e
     exact_mod_cast Nat.pos_of_ne_zero this
-  (make (Decimal.ofRatExact (v * q) (isDecimal_mul_rest v)) ⟨⟨k, (q : Rat)⁻¹, Rat.inv_pos.2 hq⟩, rfl⟩).adopt
+  (make (Decimal.ofRatExact (v * q) (isDecimal_mul_rest v)) ⟨QUnit'.ofFactor k (q : Rat)⁻¹ (Rat.inv_pos.2 hq), rfl⟩).adopt
 
 /-- **The normal form**: one quantity per value. -/
 def normalize (x : Quantity k κ) : Quantity k κ := (normalOf k x.value)
@@ -749,7 +749,7 @@ theorem normalOf_value (k : Dimension) (v : Rat) : (normalOf k v : Quantity k κ
     obtain ⟨e, -⟩ := strip25_spec v.den
     intro h0; have : (strip25 v.den).2.2 = 0 := by exact_mod_cast h0
     rw [this, Nat.mul_zero] at e; exact Nat.ne_of_gt v.den_pos e
-  simp only [normalOf, value_adopt, value_make, Decimal.val_ofRatExact]
+  unfold normalOf; dsimp only; erw [value_adopt, value_make, Decimal.val_ofRatExact]; simp only [QUnit'.ofFactor_factor]
   generalize ((strip25 v.den).2.2 : Rat) = q at this ⊢
   grind
 

@@ -16,7 +16,7 @@ open Quantity SI
 #guard (SI.vocabulary.parseUnit "N").map (·.dimension) == (SI.vocabulary.parseUnit "kg·m·s^-2").map (·.dimension)
 #guard (SI.vocabulary.parseUnit "T").map (·.dimension.print) == some "A^-1·kg·s^-2"
 #guard (SI.vocabulary.unit? "ft").map (·.factor) == some (3048 / 10000)
-#guard SI.vocabulary.symbolsOf ⟨Dimension.parse "s^-1" |>.getD Dimension.one, 1, by decide⟩ == ["Hz", "Bq"]
+#guard SI.vocabulary.symbolsOf (QUnit'.base (Dimension.parse "s^-1" |>.getD Dimension.one)) == ["Hz", "Bq"]
 -- affine (quantity-spec's property): points are not added or scaled, there is no such operation to call; a point
 -- plus a displacement is `translate`, a point minus a point is `difference`
 #check_failure (fun (p q : Point SI.temperature) => p + q)

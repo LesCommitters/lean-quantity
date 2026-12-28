@@ -82,53 +82,126 @@ theorem split_val (q : Rat) : (split q).1.val * (split q).2.1 = q := by
   grind
 
 /-- A unit times a positive factor. -/
-def QUnit'.times (u : QUnit') (f : {f : Rat // 0 < f}) : QUnit' := ⟨u.dimension, u.factor * f.1, Rat.mul_pos u.pos f.2⟩
+def QUnit'.times (u : QUnit') (f : {f : Rat // 0 < f}) : QUnit' := QUnit'.ofFactor u.dimension (u.factor * f.1) (Rat.mul_pos u.pos f.2)
 
 /-- **A quantity**: an exact decimal amount in a unit of dimension `k`, of the kind `κ` when it names one (VIM 1.2:
 an absorbed dose and a dose equivalent are both `J/kg`, a torque and an energy both `N·m`). The kind is in the type:
 two kinds do not add, subtract, compare or round together (that does not compile), one of no kind takes the other's
 (`adopt`, a coercion), a product or a quotient has none. Not part of the value, and nothing at run time.
 
-The constructor is private: a quantity is made by `make` (of no kind), given a kind by `asKind` or by adoption, and
+Flattened 2-variant representation (`mkSmall` packs `Int64` mantissa + `Int32` exponent inline in the `Quantity`
+object: 1 heap allocation instead of 2, zero `Decimal` allocations on arithmetic/conversion/comparison).
+
+The constructors are private: a quantity is made by `make` (of no kind), given a kind by `asKind` or by adoption, and
 changed by the operations, which keep its kind, or by `map`, which cannot change it. Crossing from one kind to another
 is `forget`, then `asKind`, never a relabelling. -/
-structure Quantity (k : Dimension) (κ : Option String := none) where
-  private mk ::
-  unit : QUnit'
-  amount : Decimal
-  dimension_eq : unit.dimension = k
+inductive Quantity (k : Dimension) (κ : Option String := none) where
+  | private mkSmall (u : QUnit') (m : Int64) (e : Int32)
+      (dim_eq : u.dimension = k)
+      (in_small : InSmall m.toInt e.toInt)
+      (zero_exp : m = 0 → e = 0)
+      (no_trailing_zero : m ≠ 0 → m.toInt % 10 ≠ 0)
+  | private mkBig (u : QUnit') (m : Int) (e : Int)
+      (dim_eq : u.dimension = k)
+      (out_of_small : ¬ InSmall m e)
+      (zero_exp : m = 0 → e = 0)
+      (no_trailing_zero : m ≠ 0 → m % 10 ≠ 0)
 
 namespace Quantity
 
 variable {k a b : Dimension} {κ κ' κ₁ κ₂ : Option String}
 
+/-- The unit of a quantity. -/
+@[no_expose] def unit : Quantity k κ → QUnit'
+  | .mkSmall u _ _ _ _ _ _ => u
+  | .mkBig u _ _ _ _ _ _ => u
+
+/-- The exact decimal amount of a quantity. -/
+@[no_expose] def amount : Quantity k κ → Decimal
+  | .mkSmall _ m e _ hins hze hnt => .small m e hins hze hnt
+  | .mkBig _ m e _ hout hze hnt => .big m e hout hze hnt
+
+/-- Proof that a quantity's unit has dimension `k`. -/
+theorem dimension_eq (q : Quantity k κ) : q.unit.dimension = k :=
+  match q with
+  | .mkSmall _ _ _ h _ _ _ => h
+  | .mkBig _ _ _ h _ _ _ => h
+
+/-- Zero-allocation check whether a quantity uses the inline small representation. -/
+@[no_expose] def isSmall : @& Quantity k κ → Bool
+  | .mkSmall .. => true
+  | .mkBig .. => false
+
+/-- Zero-allocation `Int64` mantissa reader for inline small quantities (`0` if big). -/
+@[no_expose] def smallMantissa : @& Quantity k κ → Int64
+  | .mkSmall _ m _ _ _ _ _ => m
+  | .mkBig .. => Decimal.i64Zero
+
+/-- Zero-allocation `Int32` exponent reader for inline small quantities (`0` if big). -/
+@[no_expose] def smallExp : @& Quantity k κ → Int32
+  | .mkSmall _ _ e _ _ _ _ => e
+  | .mkBig .. => Decimal.i32Zero
+
+private def ofDecimal (d : Decimal) (u : QUnit k) : Quantity k κ :=
+  match d with
+  | .small m e hins hze hnt => .mkSmall u.1 m e u.2 hins hze hnt
+  | .big m e hout hze hnt => .mkBig u.1 m e u.2 hout hze hnt
+
+private theorem ofDecimal_unit (d : Decimal) (u : QUnit k) : (ofDecimal d u : Quantity k κ).unit = u.1 := by
+  cases d <;> rfl
+
+private theorem ofDecimal_amount (d : Decimal) (u : QUnit k) : (ofDecimal d u : Quantity k κ).amount = d := by
+  cases d <;> rfl
+
 /-- **The value**: the quantity in its dimension's base unit, exactly. -/
 def value (q : Quantity k κ) : Rat := q.amount.val * q.unit.factor
 
+private theorem value_ofDecimal (d : Decimal) (u : QUnit k) : (ofDecimal d u : Quantity k κ).value = d.val * u.1.factor := by
+  simp only [value, ofDecimal_unit, ofDecimal_amount]
+
 /-- A quantity of an amount in a unit. -/
-@[no_expose] def make (amount : Decimal) (u : QUnit k) : Quantity k := ⟨u.1, amount, u.2⟩
+@[no_expose] def make (amount : Decimal) (u : QUnit k) : Quantity k := ofDecimal amount u
 
-@[simp] theorem make_unit (d : Decimal) (u : QUnit k) : (make d u).unit = u.1 := by unfold make; rfl
-@[simp] theorem make_amount (d : Decimal) (u : QUnit k) : (make d u).amount = d := by unfold make; rfl
+/-- Direct unboxed constructor for `Quantity k` (no kind) from `(m : Int64, e : Int32)` without allocating a `Decimal`. -/
+@[no_expose] def makeSmallFast (m : Int64) (e : Int32) (u : QUnit k) : Quantity k :=
+  if hm : m = 0 then
+    .mkSmall u.1 0 0 u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+  else if hok : m % 10 ≠ 0 ∧ smallNegMLim64 ≤ m ∧ m ≤ smallMLim64 ∧ smallNegELim32 ≤ e ∧ e ≤ smallELim32 then
+    .mkSmall u.1 m e u.2
+      ⟨Int64.le_iff_toInt_le.mp hok.2.1, Int64.le_iff_toInt_le.mp hok.2.2.1,
+       Int32.le_iff_toInt_le.mp hok.2.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2.2⟩
+      (fun h0 => absurd h0 hm)
+      (fun _ => int64_mod10_ne_zero hok.1)
+  else
+    ofDecimal (Decimal.normalize m.toInt e.toInt) u
 
-@[simp] theorem value_make (d : Decimal) (u : QUnit k) : (make d u).value = d.val * u.1.factor := by unfold make; rfl
+@[simp] theorem make_unit (d : Decimal) (u : QUnit k) : (make d u).unit = u.1 := ofDecimal_unit d u
+@[simp] theorem make_amount (d : Decimal) (u : QUnit k) : (make d u).amount = d := ofDecimal_amount d u
+
+@[simp] theorem value_make (d : Decimal) (u : QUnit k) : (make d u).value = d.val * u.1.factor := value_ofDecimal d u
 
 /-- **A quantity of no kind as one of any kind** (VIM 1.2: one of no kind takes the other's); the coercion below. -/
-@[no_expose] def adopt (q : Quantity k) : Quantity k κ := ⟨q.unit, q.amount, q.dimension_eq⟩
+@[no_expose] def adopt : Quantity k → Quantity k κ
+  | .mkSmall u m e hd hi hz hnt => .mkSmall u m e hd hi hz hnt
+  | .mkBig u m e hd ho hz hnt => .mkBig u m e hd ho hz hnt
 
-@[simp] theorem adopt_unit (q : Quantity k) : (q.adopt : Quantity k κ).unit = q.unit := by unfold adopt; rfl
-@[simp] theorem adopt_amount (q : Quantity k) : (q.adopt : Quantity k κ).amount = q.amount := by unfold adopt; rfl
+@[simp] theorem adopt_unit (q : Quantity k) : (q.adopt : Quantity k κ).unit = q.unit := by cases q <;> rfl
+@[simp] theorem adopt_amount (q : Quantity k) : (q.adopt : Quantity k κ).amount = q.amount := by cases q <;> rfl
 
-@[simp] theorem value_adopt (q : Quantity k) : (q.adopt : Quantity k κ).value = q.value := by unfold adopt; rfl
+@[simp] theorem value_adopt (q : Quantity k) : (q.adopt : Quantity k κ).value = q.value := by
+  simp only [value, adopt_unit, adopt_amount]
 
 /-- **Drops the kind**: the same value, of no kind. Crossing from one kind to another is explicit: `forget`, then
 `asKind`. -/
-@[no_expose] def forget (q : Quantity k κ) : Quantity k := ⟨q.unit, q.amount, q.dimension_eq⟩
+@[no_expose] def forget : Quantity k κ → Quantity k
+  | .mkSmall u m e hd hi hz hnt => .mkSmall u m e hd hi hz hnt
+  | .mkBig u m e hd ho hz hnt => .mkBig u m e hd ho hz hnt
 
-@[simp] theorem forget_unit (q : Quantity k κ) : q.forget.unit = q.unit := by unfold forget; rfl
-@[simp] theorem forget_amount (q : Quantity k κ) : q.forget.amount = q.amount := by unfold forget; rfl
+@[simp] theorem forget_unit (q : Quantity k κ) : q.forget.unit = q.unit := by cases q <;> rfl
+@[simp] theorem forget_amount (q : Quantity k κ) : q.forget.amount = q.amount := by cases q <;> rfl
 
-@[simp] theorem value_forget (q : Quantity k κ) : q.forget.value = q.value := by unfold forget; rfl
+@[simp] theorem value_forget (q : Quantity k κ) : q.forget.value = q.value := by
+  simp only [value, forget_unit, forget_amount]
 
 
 /-- **The range of an amount's power of ten** a quantity is made with: past it, `make?` refuses (`outOfRange`), as a
@@ -143,21 +216,22 @@ def make? (m : Int) (e : Int) (u : QUnit k) : Outcome (Quantity k) :=
 def qunit (q : Quantity k κ) : QUnit k := ⟨q.unit, q.dimension_eq⟩
 
 @[simp] theorem qunit_val (q : Quantity k κ) : q.qunit.1 = q.unit := rfl
-@[simp] theorem qunit_make (d : Decimal) (u : QUnit k) : (make d u).qunit = u := by unfold make; rfl
+@[simp] theorem qunit_make (d : Decimal) (u : QUnit k) : (make d u).qunit = u := Subtype.ext (make_unit d u)
 
 /-- **A quantity of a value in a unit**, when the value has a decimal amount there (proved by `h`). -/
-def ofValue (u : QUnit k) (v : Rat) (h : IsDecimal (v / u.1.factor)) : Quantity k κ :=
-  if h1 : u.1.factor = 1 then
-    (make (Decimal.ofRatExact v (by
-      rw [h1] at h
+@[no_expose] def ofValue (u : QUnit k) (v : Rat) (h : IsDecimal (v / u.1.factor)) : Quantity k κ :=
+  if h1 : u.1.pow10 = 0 then
+    have hf1 : u.1.factor = 1 := QUnit'.factor_eq_one_of_pow10_zero h1
+    ofDecimal (Decimal.ofRatExact v (by
+      rw [hf1] at h
       have hv : v / 1 = v := by grind
       rw [hv] at h
-      exact h)) u).adopt
+      exact h)) u
   else
-    (make (Decimal.ofRatExact (v / u.1.factor) h) u).adopt
+    ofDecimal (Decimal.ofRatExact (v / u.1.factor) h) u
 
 @[simp] theorem unit_ofValue (u : QUnit k) (v : Rat) (h) : (ofValue u v h : Quantity k κ).unit = u.1 := by
-  unfold ofValue; split <;> simp
+  unfold ofValue; split <;> exact ofDecimal_unit ..
 
 /-- The kind of a quantity: the one its type names, `none` for no kind. -/
 def kind (_ : Quantity k κ) : Option String := κ
@@ -196,8 +270,10 @@ def AnyKind.join (xs : List (AnyKind k)) : Option (Σ κ : Option String, List (
   have := Rat.ne_of_gt u.1.pos
   unfold ofValue
   split
-  · rename_i h1; simp only [value_adopt, value_make, h1, Rat.mul_one, Decimal.val_ofRatExact]
-  · simp only [value_adopt, value_make, Decimal.val_ofRatExact]; grind
+  · rename_i h1
+    have hf1 := QUnit'.factor_eq_one_of_pow10_zero h1
+    simp only [value_ofDecimal, hf1, Rat.mul_one, Decimal.val_ofRatExact]
+  · simp only [value_ofDecimal, Decimal.val_ofRatExact]; grind
 
 /-- An amount times a decimal factor ratio is a decimal. -/
 theorem isDecimal_in (q : Quantity k κ) (u : QUnit k) (h : IsDecimal (q.unit.factor / u.1.factor)) :
@@ -280,30 +356,49 @@ instance (x y : Quantity k κ) : Decidable (x ≤ y) :=
     decidable_of_iff (x.amount ≤ y.amount) (value_le_of_same_factor hf).symm
   else
     inferInstanceAs (Decidable (x.value ≤ y.value))
-/-- Comparison by value (zero-`Rat` fast paths when units match or one is base with integer/metric factor). -/
-def compareValue (x y : Quantity k κ) : Ordering :=
-  if x.unit.factor = y.unit.factor then
-    x.amount.cmp y.amount
-  else if y.unit.factor = 1 && x.unit.factor.den = 1 then
-    let f := x.unit.factor.num
-    let xInY := if f = 1000 then x.amount.scalePow10Small 3
-      else if f = 100 then x.amount.scalePow10Small 2
-      else if f = 10 then x.amount.scalePow10Small 1
-      else if f = 1000000 then x.amount.scalePow10Small 6
-      else x.amount.mulSmallInt f
-    xInY.cmp y.amount
-  else if x.unit.factor = 1 && y.unit.factor.den = 1 then
-    let f := y.unit.factor.num
-    let yInX := if f = 1000 then y.amount.scalePow10Small 3
-      else if f = 100 then y.amount.scalePow10Small 2
-      else if f = 10 then y.amount.scalePow10Small 1
-      else if f = 1000000 then y.amount.scalePow10Small 6
-      else y.amount.mulSmallInt f
-    x.amount.cmp yInX
-  else
-    let xv := x.value
-    let yv := y.value
-    if xv < yv then .lt else if xv = yv then .eq else .gt
+/-- Comparison by value (zero-allocation, zero-RC, zero-`Rat` fast path on `mkSmall` + `QUnit'.pow10`). -/
+@[no_expose] def compareValue (x y : @& Quantity k κ) : Ordering :=
+  match x, y with
+  | .mkSmall ux mx ex _ _ _ _, .mkSmall uy my ey _ _ _ _ =>
+    if ux.pow10 != notPow10 && uy.pow10 != notPow10 then
+      let z64 := Decimal.i64Zero
+      let shift : Int32 := ux.pow10.toInt32 - uy.pow10.toInt32
+      let ex' : Int32 := if mx = z64 then Decimal.i32Zero else ex + shift
+      if ex' = ey then
+        if mx < my then .lt else if mx = my then .eq else .gt
+      else if mx = z64 then
+        if z64 < my then .lt else if my = z64 then .eq else .gt
+      else if my = z64 then
+        if mx < z64 then .lt else .gt
+      else if mx < z64 && z64 < my then .lt
+      else if z64 < mx && my < z64 then .gt
+      else if ey < ex' then
+        let d := ex' - ey
+        if d ≤ Decimal.i32Nine && smallNegMulLim64 ≤ mx && mx ≤ smallMulLim64 then
+          let lhs := mx * Decimal.pow10_64_i32 d
+          if lhs < my then .lt else if lhs = my then .eq else .gt
+        else
+          let xv := x.value; let yv := y.value
+          if xv < yv then .lt else if xv = yv then .eq else .gt
+      else
+        let d := ey - ex'
+        if d ≤ Decimal.i32Nine && smallNegMulLim64 ≤ my && my ≤ smallMulLim64 then
+          let rhs := my * Decimal.pow10_64_i32 d
+          if mx < rhs then .lt else if mx = rhs then .eq else .gt
+        else
+          let xv := x.value; let yv := y.value
+          if xv < yv then .lt else if xv = yv then .eq else .gt
+    else if ux.factor = uy.factor then
+      x.amount.cmp y.amount
+    else
+      let xv := x.value; let yv := y.value
+      if xv < yv then .lt else if xv = yv then .eq else .gt
+  | _, _ =>
+    if x.unit.factor = y.unit.factor then
+      x.amount.cmp y.amount
+    else
+      let xv := x.value; let yv := y.value
+      if xv < yv then .lt else if xv = yv then .eq else .gt
 instance : Ord (Quantity k κ) := ⟨compareValue⟩
 
 def min (x y : Quantity k κ) : Quantity k κ := if x ≤ y then x else y
@@ -350,55 +445,186 @@ theorem clamp_between {x lo hi r : Quantity k κ} (h : clamp x lo hi = .ok r) : 
 /-! ## Conversion -/
 
 /-- **Exact conversion** into a unit of the dimension: `nonTerminating` when the amount there has no finite decimal. -/
-def convert (q : Quantity k κ) (u : QUnit k) : Outcome (Quantity k κ) :=
-  if q.unit.factor = u.1.factor then
-    .ok (make q.amount u).adopt
-  else if u.1.factor = 1 then
-    if q.unit.factor.den = 1 then
-      let f := q.unit.factor.num
-      let amt := if f = 1000 then q.amount.scalePow10Small 3
-        else if f = 100 then q.amount.scalePow10Small 2
-        else if f = 10 then q.amount.scalePow10Small 1
-        else if f = 1000000 then q.amount.scalePow10Small 6
-        else q.amount.mulSmallInt f
-      .ok (make amt u).adopt
+@[no_expose] def convert (q : @& Quantity k κ) (u : @& QUnit k) : Outcome (Quantity k κ) :=
+  match q with
+  | .mkSmall uq mq eq _ hins hze hnt =>
+    if hp : uq.pow10 ≠ notPow10 ∧ u.1.pow10 ≠ notPow10 then
+      if hpEq : uq.pow10 = u.1.pow10 then
+        .ok (.mkSmall u.1 mq eq u.2 hins hze hnt)
+      else if hm0 : mq = Decimal.i64Zero then
+        .ok (.mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h => absurd rfl h))
+      else
+        let shift : Int32 := uq.pow10.toInt32 - u.1.pow10.toInt32
+        let ne := eq + shift
+        if hok : smallNegELim32 ≤ ne ∧ ne ≤ smallELim32 then
+          .ok (.mkSmall u.1 mq ne u.2
+            ⟨hins.1, hins.2.1, Int32.le_iff_toInt_le.mp hok.1, Int32.le_iff_toInt_le.mp hok.2⟩
+            (fun h0 => absurd h0 hm0) hnt)
+        else
+          .ok (ofDecimal ((Decimal.small mq eq hins hze hnt).scalePow10 shift.toInt) u)
+    else if hs : u.1.pow10 = 0 ∧ uq.smallInt ≠ Decimal.i64Zero then
+      if hm0 : mq = Decimal.i64Zero then
+        .ok (.mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h => absurd rfl h))
+      else if hfit : smallNegMulLim64 ≤ mq ∧ mq ≤ smallMulLim64 then
+        let p0 := mq * uq.smallInt
+        let p1 := if p0 % Decimal.i64Hundred = Decimal.i64Zero then p0 / Decimal.i64Hundred else p0
+        let e1 := if p0 % Decimal.i64Hundred = Decimal.i64Zero then eq + Decimal.i32Two else eq
+        let p2 := if p1 % Decimal.i64Ten = Decimal.i64Zero then p1 / Decimal.i64Ten else p1
+        let e2 := if p1 % Decimal.i64Ten = Decimal.i64Zero then e1 + Decimal.i32One else e1
+        if hok : p2 ≠ Decimal.i64Zero ∧ p2 % Decimal.i64Ten ≠ Decimal.i64Zero ∧ smallNegMLim64 ≤ p2 ∧ p2 ≤ smallMLim64 ∧ smallNegELim32 ≤ e2 ∧ e2 ≤ smallELim32 then
+          .ok (.mkSmall u.1 p2 e2 u.2
+            ⟨Int64.le_iff_toInt_le.mp hok.2.2.1, Int64.le_iff_toInt_le.mp hok.2.2.2.1,
+             Int32.le_iff_toInt_le.mp hok.2.2.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2.2.2⟩
+            (fun h0 => absurd h0 hok.1) (fun _ => int64_mod10_ne_zero hok.2.1))
+        else
+          .ok (ofDecimal (Decimal.normalize (mq.toInt * uq.smallInt.toInt) eq.toInt) u)
+      else
+        .ok (ofDecimal (Decimal.normalize (mq.toInt * uq.smallInt.toInt) eq.toInt) u)
+    else if uq.factor = u.1.factor then
+      .ok (.mkSmall u.1 mq eq u.2 hins hze hnt)
     else
-      let r := q.value
-      if h : IsDecimal r then .ok (make (Decimal.ofRatExact r h) u).adopt else .error .nonTerminating
-  else
-    let r := q.value / u.1.factor
-    if h : IsDecimal r then .ok (make (Decimal.ofRatExact r h) u).adopt else .error .nonTerminating
+      let r := q.value / u.1.factor
+      if h : IsDecimal r then .ok (ofDecimal (Decimal.ofRatExact r h) u) else .error .nonTerminating
+  | .mkBig uq mq eq _ hout hze hnt =>
+    if uq.factor = u.1.factor then
+      .ok (.mkBig u.1 mq eq u.2 hout hze hnt)
+    else
+      let r := q.value / u.1.factor
+      if h : IsDecimal r then .ok (ofDecimal (Decimal.ofRatExact r h) u) else .error .nonTerminating
+
+private theorem int8_toInt32_toInt (x : Int8) : x.toInt32.toInt = x.toInt := Int8.toInt_toInt32 x
 
 theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok r) : r.value = q.value ∧ r.unit = u.1 := by
-  unfold convert at h
-  split at h
-  · rename_i hEq; simp only [Except.ok.injEq] at h; subst h
-    exact ⟨by simp [value, hEq], by simp⟩
-  · split at h
-    · rename_i h1
+  match q with
+  | .mkSmall uq mq eq hdim hins hze hnt =>
+    simp only [convert] at h
+    split at h
+    · rename_i hp
+      have ⟨hfuq, hlo1, hhi1⟩ := uq.pow10_spec hp.1
+      have ⟨hfu, hlo2, hhi2⟩ := u.1.pow10_spec hp.2
       split at h
-      · rename_i hDec
-        simp only [Except.ok.injEq] at h; subst h
-        have heq := rat_eq_num_div_den q.unit.factor
-        have hf : q.unit.factor = (q.unit.factor.num : Rat) := by rw [hDec] at heq; grind
-        refine ⟨?_, by simp⟩
-        simp only [value, adopt_amount, adopt_unit, make_amount, make_unit, h1, Rat.mul_one]
-        split
-        · rename_i h1000; rw [Decimal.val_scalePow10Small, hf, h1000]; rfl
-        · split
-          · rename_i h100; rw [Decimal.val_scalePow10Small, hf, h100]; rfl
-          · split
-            · rename_i h10; rw [Decimal.val_scalePow10Small, hf, h10]; rfl
-            · split
-              · rename_i h1e6; rw [Decimal.val_scalePow10Small, hf, h1e6]; rfl
-              · rw [Decimal.val_mulSmallInt, ← hf]
-      · dsimp only at h; split at h
-        · simp only [Except.ok.injEq] at h; subst h; exact ⟨by simp [value, h1], by simp⟩
-        · simp at h
-    · dsimp only at h; split at h
+      · rename_i hpEq; simp only [Except.ok.injEq] at h; subst h
+        exact ⟨by simp only [value, unit, amount, hfuq, hfu, hpEq], rfl⟩
+      · split at h
+        · rename_i hm0; simp only [Except.ok.injEq] at h; subst h
+          refine ⟨?_, rfl⟩
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hm0, Decimal.i64Zero_eq]; push_cast; grind
+        · rename_i _ hm0
+          have hsh : (uq.pow10.toInt32 - u.1.pow10.toInt32).toInt = uq.pow10.toInt - u.1.pow10.toInt := by
+            rw [Int32.toInt_sub, int8_toInt32_toInt, int8_toInt32_toInt]
+            exact bmod32_eq (by omega) (by omega)
+          have hne : (eq + (uq.pow10.toInt32 - u.1.pow10.toInt32)).toInt = eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) := by
+            rw [Int32.toInt_add, hsh]; unfold InSmall smallELim at hins
+            exact bmod32_eq (by omega) (by omega)
+          have hpow : (10 : Rat) ^ (uq.pow10.toInt - u.1.pow10.toInt) * (10 : Rat) ^ u.1.pow10.toInt = (10 : Rat) ^ uq.pow10.toInt := by
+            rw [← ten_zpow_add]; congr 1; omega
+          split at h
+          · simp only [Except.ok.injEq] at h; subst h
+            refine ⟨?_, rfl⟩
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hne, hfuq, hfu, ten_zpow_add]
+            grind
+          · simp only [Except.ok.injEq] at h; subst h
+            refine ⟨?_, ofDecimal_unit ..⟩
+            rw [value_ofDecimal, Decimal.val_scalePow10, hsh]
+            simp only [value, unit, amount, hfuq, hfu]
+            grind
+    · split at h
+      · rename_i _ hs
+        have hfu : u.1.factor = 1 := QUnit'.factor_eq_one_of_pow10_zero hs.1
+        have ⟨hfuq, hlo, hhi⟩ := uq.smallInt_spec hs.2
+        split at h
+        · rename_i hm0; simp only [Except.ok.injEq] at h; subst h
+          refine ⟨?_, rfl⟩
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hm0, Decimal.i64Zero_eq]; push_cast; grind
+        · split at h
+          · rename_i _ hfit
+            have hprod := Decimal.mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hfit.1, Int64.le_iff_toInt_le.mp hfit.2⟩ ⟨by omega, hhi⟩
+            have hp0 : (mq * uq.smallInt).toInt = mq.toInt * uq.smallInt.toInt := by
+              rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+            let p0 := mq * uq.smallInt
+            let p1 := if p0 % 100 = 0 then p0 / 100 else p0
+            let e1 := if p0 % 100 = 0 then eq + 2 else eq
+            let p2 := if p1 % 10 = 0 then p1 / 10 else p1
+            let e2 := if p1 % 10 = 0 then e1 + 1 else e1
+            have hp0b : -(4000000000000000000 : Int) ≤ p0.toInt ∧ p0.toInt ≤ 4000000000000000000 := by
+              dsimp only [p0]; rw [hp0]; exact hprod
+            have he0b : -(1000000000 : Int) ≤ eq.toInt ∧ eq.toInt ≤ 1000000000 := ⟨hins.2.2.1, hins.2.2.2⟩
+            have hp1_val : (p1.toInt : Rat) * (10 : Rat) ^ e1.toInt = (p0.toInt : Rat) * (10 : Rat) ^ eq.toInt ∧
+                -(4000000000000000000 : Int) ≤ p1.toInt ∧ p1.toInt ≤ 4000000000000000000 ∧
+                -(1000000002 : Int) ≤ e1.toInt ∧ e1.toInt ≤ 1000000002 := by
+              dsimp only [p1, e1]; split
+              · rename_i hm100
+                have hmod : p0.toInt.tmod 100 = 0 := by have := congrArg Int64.toInt hm100; rw [Int64.toInt_mod] at this; exact this
+                have hmul : 100 * p0.toInt.tdiv 100 = p0.toInt := Int.mul_tdiv_cancel_of_tmod_eq_zero hmod
+                have hdiv : (p0 / 100).toInt = p0.toInt.tdiv 100 := by
+                  rw [Int64.toInt_div]; change (p0.toInt.tdiv 100).bmod (2 ^ 64) = p0.toInt.tdiv 100
+                  exact bmod64_eq (by omega) (by omega)
+                have he1 : (eq + 2).toInt = eq.toInt + 2 := by
+                  rw [Int32.toInt_add]; change (eq.toInt + 2).bmod (2 ^ 32) = eq.toInt + 2
+                  exact bmod32_eq (by omega) (by omega)
+                refine ⟨?_, by rw [hdiv]; omega, by rw [hdiv]; omega, by rw [he1]; omega, by rw [he1]; omega⟩
+                rw [hdiv, he1, ten_zpow_add]
+                have h100 : (10 : Rat) ^ (2 : Int) = 100 := by decide
+                rw [h100]
+                have hcast : (100 : Rat) * ((p0.toInt.tdiv 100 : Int) : Rat) = (p0.toInt : Rat) := by exact_mod_cast hmul
+                grind
+              · exact ⟨rfl, hp0b.1, hp0b.2, by omega, by omega⟩
+            have hp2_val : (p2.toInt : Rat) * (10 : Rat) ^ e2.toInt = (p1.toInt : Rat) * (10 : Rat) ^ e1.toInt := by
+              dsimp only [p2, e2]; split
+              · rename_i hm10
+                have hmod : p1.toInt.tmod 10 = 0 := by have := congrArg Int64.toInt hm10; rw [Int64.toInt_mod] at this; exact this
+                have hmul : 10 * p1.toInt.tdiv 10 = p1.toInt := Int.mul_tdiv_cancel_of_tmod_eq_zero hmod
+                have hdiv : (p1 / 10).toInt = p1.toInt.tdiv 10 := by
+                  rw [Int64.toInt_div]; change (p1.toInt.tdiv 10).bmod (2 ^ 64) = p1.toInt.tdiv 10
+                  exact bmod64_eq (by omega) (by omega)
+                have he2 : (e1 + 1).toInt = e1.toInt + 1 := by
+                  rw [Int32.toInt_add]; change (e1.toInt + 1).bmod (2 ^ 32) = e1.toInt + 1
+                  exact bmod32_eq (by omega) (by omega)
+                rw [hdiv, he2, ten_zpow_add, Rat.zpow_one]
+                have hcast : (10 : Rat) * ((p1.toInt.tdiv 10 : Int) : Rat) = (p1.toInt : Rat) := by exact_mod_cast hmul
+                grind
+              · rfl
+            change (if hok : p2 ≠ 0 ∧ p2 % 10 ≠ 0 ∧ smallNegMLim64 ≤ p2 ∧ p2 ≤ smallMLim64 ∧ smallNegELim32 ≤ e2 ∧ e2 ≤ smallELim32 then
+              Except.ok (Quantity.mkSmall u.1 p2 e2 u.2
+                ⟨Int64.le_iff_toInt_le.mp hok.2.2.1, Int64.le_iff_toInt_le.mp hok.2.2.2.1,
+                 Int32.le_iff_toInt_le.mp hok.2.2.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2.2.2⟩
+                (fun h0 => absurd h0 hok.1) (fun _ => int64_mod10_ne_zero hok.2.1))
+              else Except.ok (ofDecimal (Decimal.normalize (mq.toInt * uq.smallInt.toInt) eq.toInt) u)) = .ok r at h
+            split at h
+            · simp only [Except.ok.injEq] at h; subst h
+              refine ⟨?_, rfl⟩
+              simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfu, Rat.mul_one, hfuq]
+              change (p2.toInt : Rat) * (10 : Rat) ^ e2.toInt = (mq.toInt : Rat) * (10 : Rat) ^ eq.toInt * (uq.smallInt.toInt : Rat)
+              rw [hp2_val, hp1_val.1, hp0]; push_cast; grind
+            · simp only [Except.ok.injEq] at h; subst h
+              refine ⟨?_, ofDecimal_unit ..⟩
+              rw [value_ofDecimal, Decimal.val_normalize, hfu, Rat.mul_one]
+              show ((mq.toInt * uq.smallInt.toInt : Int) : Rat) * (10 : Rat) ^ eq.toInt =
+                (mq.toInt : Rat) * (10 : Rat) ^ eq.toInt * uq.factor
+              rw [hfuq]; push_cast; grind
+          · simp only [Except.ok.injEq] at h; subst h
+            refine ⟨?_, ofDecimal_unit ..⟩
+            rw [value_ofDecimal, Decimal.val_normalize, hfu, Rat.mul_one]
+            show ((mq.toInt * uq.smallInt.toInt : Int) : Rat) * (10 : Rat) ^ eq.toInt =
+              (mq.toInt : Rat) * (10 : Rat) ^ eq.toInt * uq.factor
+            rw [hfuq]; push_cast; grind
+      · split at h
+        · rename_i _ _ hEq; simp only [Except.ok.injEq] at h; subst h
+          exact ⟨by simp only [value, unit, amount, hEq], rfl⟩
+        · split at h
+          · simp only [Except.ok.injEq] at h; subst h
+            have hpos := Rat.ne_of_gt u.1.pos
+            exact ⟨by rw [value_ofDecimal, Decimal.val_ofRatExact]; grind, ofDecimal_unit ..⟩
+          · simp at h
+  | .mkBig uq mq eq hdim hout hze hnt =>
+    simp only [convert] at h
+    split at h
+    · rename_i hEq; simp only [Except.ok.injEq] at h; subst h
+      exact ⟨by simp only [value, unit, amount, hEq], rfl⟩
+    · split at h
       · simp only [Except.ok.injEq] at h; subst h
         have hpos := Rat.ne_of_gt u.1.pos
-        exact ⟨by simp [value]; grind, by simp⟩
+        exact ⟨by rw [value_ofDecimal, Decimal.val_ofRatExact]; grind, ofDecimal_unit ..⟩
       · simp at h
 
 /-- A conversion keeps the kind. -/
@@ -408,23 +634,40 @@ theorem convert_kind {q r : Quantity k κ} {u : QUnit k} (_h : q.convert u = .ok
 /-- `nonTerminating` is honest: no amount in the unit has the quantity's value. -/
 theorem convert_nonTerminating {q : Quantity k κ} {u : QUnit k} (h : q.convert u = .error .nonTerminating) :
     ∀ d : Decimal, (make d u).value ≠ q.value := by
-  unfold convert at h
-  split at h
-  · simp at h
-  · split at h
-    · rename_i h1
-      split at h
+  match q with
+  | .mkSmall uq mq eq hdim hins hze hnt =>
+    simp only [convert] at h
+    split at h
+    · split at h
       · simp at h
-      · dsimp only at h; split at h
+      · split at h
         · simp at h
-        · rename_i hn; intro d hd; apply hn
-          have : q.value = d.val := by rw [← hd]; simp only [value_make, h1, Rat.mul_one]
-          rw [this]; exact d.isDecimal
-    · dsimp only at h; split at h
+        · split at h <;> simp at h
+    · split at h
+      · split at h
+        · simp at h
+        · split at h
+          · split at h <;> (split at h <;> (split at h <;> simp at h))
+          · simp at h
+      · split at h
+        · simp at h
+        · split at h
+          · simp at h
+          · rename_i hn; intro d hd; apply hn
+            have := Rat.ne_of_gt u.1.pos
+            have : (Quantity.mkSmall uq mq eq hdim hins hze hnt : Quantity k κ).value / u.1.factor = d.val := by
+              rw [← hd]; simp only [value_make]; grind
+            rw [this]; exact d.isDecimal
+  | .mkBig uq mq eq hdim hout hze hnt =>
+    simp only [convert] at h
+    split at h
+    · simp at h
+    · split at h
       · simp at h
       · rename_i hn; intro d hd; apply hn
         have := Rat.ne_of_gt u.1.pos
-        have : q.value / u.1.factor = d.val := by rw [← hd]; simp only [value_make]; grind
+        have : (Quantity.mkBig uq mq eq hdim hout hze hnt : Quantity k κ).value / u.1.factor = d.val := by
+          rw [← hd]; simp only [value_make]; grind
         rw [this]; exact d.isDecimal
 
 /-- **The most decimals a rounding takes**: `10^6`, as many digits as an exact result may have. A scale is a plain
@@ -521,9 +764,10 @@ def common (x y : QUnit k) :
   else
     let g := gcdFactor x.1.factor y.1.factor
     have hg := gcdFactor_div x.1.pos y.1.pos
-    ⟨⟨⟨k, g, hg.1⟩, rfl⟩, by
+    ⟨⟨QUnit'.ofFactor k g hg.1, rfl⟩, by
       obtain ⟨-, ⟨m, hm⟩, ⟨m', hm'⟩⟩ := hg
-      exact ⟨by simp only; rw [hm]; exact_mod_cast IsDecimal.int m, by simp only; rw [hm']; exact_mod_cast IsDecimal.int m'⟩⟩
+      exact ⟨by simp only [QUnit'.ofFactor_factor]; rw [hm]; exact_mod_cast IsDecimal.int m,
+             by simp only [QUnit'.ofFactor_factor]; rw [hm']; exact_mod_cast IsDecimal.int m'⟩⟩
 
 /-- Two quantities' values as amounts in their common unit. -/
 theorem common_in (x : Quantity k κ₁) (y : Quantity k κ₂) :
@@ -542,107 +786,352 @@ theorem isDecimal_neg_in {x f : Rat} (hx : IsDecimal (x / f)) : IsDecimal (-x / 
   have : -x / f = -(x / f) := by grind
   rw [this]; exact hx.neg
 
-/-- **Sum**, exact, in the common unit (zero-`Rat` fast paths for same-unit and common metric/integer mixed units). -/
-def add (x y : Quantity k κ) : Quantity k κ :=
-  if x.unit.factor = y.unit.factor then (make (x.amount + y.amount) x.qunit).adopt
-  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 1000 then
-    (make (x.amount + y.amount.scalePow10Small (-3)) x.qunit).adopt
-  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 100 then
-    (make (x.amount + y.amount.scalePow10Small (-2)) x.qunit).adopt
-  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 10 then
-    (make (x.amount + y.amount.scalePow10Small (-1)) x.qunit).adopt
-  else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 1000000 then
-    (make (x.amount + y.amount.scalePow10Small (-6)) x.qunit).adopt
-  else if x.unit.factor = 1 && y.unit.factor.den = 1 then
-    let f := y.unit.factor.num
-    let yInX := if f = 1000 then y.amount.scalePow10Small 3
-      else if f = 100 then y.amount.scalePow10Small 2
-      else if f = 10 then y.amount.scalePow10Small 1
-      else if f = 1000000 then y.amount.scalePow10Small 6
-      else y.amount.mulSmallInt f
-    (make (x.amount + yInX) x.qunit).adopt
+/-- Unboxed `Int64`/`Int32` addition directly into `Quantity.mkSmall` (1 single 28-byte heap allocation,
+zero `Decimal` allocs, zero `adopt`, zero `Rat`, zero `lean_once`). Shared by `add` and `sub`. -/
+@[inline] private def addSmallCore (u : QUnit k)
+    (m1 : Int64) (e1 : Int32) (h1 : InSmall m1.toInt e1.toInt) (hz1 : m1 = 0 → e1 = 0) (hnt1 : m1 ≠ 0 → m1.toInt % 10 ≠ 0)
+    (m2 : Int64) (e2 : Int32) (h2 : InSmall m2.toInt e2.toInt) (hz2 : m2 = 0 → e2 = 0) (hnt2 : m2 ≠ 0 → m2.toInt % 10 ≠ 0) :
+    Quantity k κ :=
+  if he : e1 = e2 then
+    let s := m1 + m2
+    if hs0 : s = Decimal.i64Zero then
+      .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+    else if hnt : s % Decimal.i64Ten ≠ Decimal.i64Zero ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+      .mkSmall u.1 s e1 u.2
+        ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h1.2.2.1, h1.2.2.2⟩
+        (fun h0 => absurd h0 hs0) (fun _ => int64_mod10_ne_zero hnt.1)
+    else
+      ofDecimal (Decimal.normalize (m1.toInt + m2.toInt) e1.toInt) u
+  else if hm1 : m1 = Decimal.i64Zero then
+    .mkSmall u.1 m2 e2 u.2 h2 hz2 hnt2
+  else if hm2 : m2 = Decimal.i64Zero then
+    .mkSmall u.1 m1 e1 u.2 h1 hz1 hnt1
+  else if hgt : e2 < e1 then
+    let diff := e1 - e2
+    if hfit : diff ≤ Decimal.i32Nine ∧ smallNegMulLim64 ≤ m1 ∧ m1 ≤ smallMulLim64 then
+      let s := m1 * Decimal.pow10_64_i32 diff + m2
+      if hs0 : s = Decimal.i64Zero then
+        .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+      else if hnt : s % Decimal.i64Ten ≠ Decimal.i64Zero ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+        .mkSmall u.1 s e2 u.2
+          ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h2.2.2.1, h2.2.2.2⟩
+          (fun h0 => absurd h0 hs0) (fun _ => int64_mod10_ne_zero hnt.1)
+      else
+        ofDecimal (Decimal.normalize (m1.toInt * Decimal.intPow10 (e1.toInt - e2.toInt).toNat + m2.toInt) e2.toInt) u
+    else
+      ofDecimal (Decimal.normalize (m1.toInt * Decimal.intPow10 (e1.toInt - e2.toInt).toNat + m2.toInt) e2.toInt) u
   else
-    (ofValue (common x.qunit y.qunit).1 (x.value + y.value) (isDecimal_add_in (common_in x y).1 (common_in x y).2))
+    let diff := e2 - e1
+    if hfit : diff ≤ Decimal.i32Nine ∧ smallNegMulLim64 ≤ m2 ∧ m2 ≤ smallMulLim64 then
+      let s := m1 + m2 * Decimal.pow10_64_i32 diff
+      if hs0 : s = Decimal.i64Zero then
+        .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+      else if hnt : s % Decimal.i64Ten ≠ Decimal.i64Zero ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+        .mkSmall u.1 s e1 u.2
+          ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h1.2.2.1, h1.2.2.2⟩
+          (fun h0 => absurd h0 hs0) (fun _ => int64_mod10_ne_zero hnt.1)
+      else
+        ofDecimal (Decimal.normalize (m1.toInt + m2.toInt * Decimal.intPow10 (e2.toInt - e1.toInt).toNat) e1.toInt) u
+    else
+      ofDecimal (Decimal.normalize (m1.toInt + m2.toInt * Decimal.intPow10 (e2.toInt - e1.toInt).toNat) e1.toInt) u
 
-def neg (x : Quantity k κ) : Quantity k κ := (make (-x.amount) x.qunit).adopt
-/-- **Difference**, exact, in the common unit. -/
-def sub (x y : Quantity k κ) : Quantity k κ :=
-  if x.unit.factor = y.unit.factor then (make (x.amount - y.amount) x.qunit).adopt else
-  (ofValue (common x.qunit y.qunit).1 (x.value - y.value) (by
-    rw [Rat.sub_eq_add_neg]; exact isDecimal_add_in (common_in x y).1 (isDecimal_neg_in (common_in x y).2)))
+private theorem value_addSmallCore (u : QUnit k)
+    (m1 : Int64) (e1 : Int32) (h1 : InSmall m1.toInt e1.toInt) (hz1 : m1 = 0 → e1 = 0) (hnt1 : m1 ≠ 0 → m1.toInt % 10 ≠ 0)
+    (m2 : Int64) (e2 : Int32) (h2 : InSmall m2.toInt e2.toInt) (hz2 : m2 = 0 → e2 = 0) (hnt2 : m2 ≠ 0 → m2.toInt % 10 ≠ 0) :
+    (addSmallCore u m1 e1 h1 hz1 hnt1 m2 e2 h2 hz2 hnt2 : Quantity k κ).value =
+    ((m1.toInt : Rat) * (10 : Rat) ^ e1.toInt + (m2.toInt : Rat) * (10 : Rat) ^ e2.toInt) * u.1.factor := by
+  unfold addSmallCore
+  split
+  · rename_i he
+    have hs : (m1 + m2).toInt = m1.toInt + m2.toInt := by
+      rw [Int64.toInt_add]
+      exact bmod64_eq (by unfold InSmall smallMLim at h1 h2; omega) (by unfold InSmall smallMLim at h1 h2; omega)
+    dsimp only
+    split
+    · rename_i hs0
+      have hsum0 : m1.toInt + m2.toInt = 0 := by rw [← hs, hs0]; rfl
+      simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, he, Decimal.i64Zero_eq]
+      have : (m1.toInt : Rat) + (m2.toInt : Rat) = 0 := by exact_mod_cast hsum0
+      push_cast; grind
+    · split
+      · simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, he, hs]; push_cast; grind
+      · simp only [value_ofDecimal, Decimal.val_normalize, he]; push_cast; grind
+  · rename_i he
+    split
+    · rename_i hm1; simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hm1, Decimal.i64Zero_eq]; push_cast; grind
+    · split
+      · rename_i hm2; simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hm2, Decimal.i64Zero_eq]; push_cast; grind
+      · split
+        · rename_i hgt
+          have hlt : e2.toInt < e1.toInt := Int32.lt_iff_toInt_lt.mp hgt
+          have hsub : (e1 - e2).toInt = e1.toInt - e2.toInt := by
+            rw [Int32.toInt_sub]; exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
+          have he1_eq : e1.toInt = e2.toInt + ((e1.toInt - e2.toInt).toNat : Int) := by omega
+          dsimp only
+          split
+          · rename_i hfit
+            have hdiff_le : (e1 - e2).toInt ≤ 9 := Int32.le_iff_toInt_le.mp hfit.1
+            have hp : (Decimal.pow10_64_i32 (e1 - e2)).toInt = ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) :=
+              Decimal.pow10_64_i32_toInt _ (by omega) hdiff_le
+            have hpb : -(2000000000 : Int) ≤ (Decimal.pow10_64_i32 (e1 - e2)).toInt ∧
+                (Decimal.pow10_64_i32 (e1 - e2)).toInt ≤ 2000000000 := by
+              rw [hp]
+              have h10 : 10 ^ (e1 - e2).toInt.toNat ≤ 10 ^ 9 := Nat.pow_le_pow_right (by decide) (by omega)
+              have h10_0 : 0 ≤ ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
+              omega
+            have hmulb := Decimal.mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hfit.2.1, Int64.le_iff_toInt_le.mp hfit.2.2⟩ hpb
+            rw [hp] at hmulb
+            have hm1p : (m1 * Decimal.pow10_64_i32 (e1 - e2)).toInt = m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) := by
+              rw [Int64.toInt_mul, hp]; exact bmod64_eq (by omega) (by omega)
+            have hs : (m1 * Decimal.pow10_64_i32 (e1 - e2) + m2).toInt =
+                m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) + m2.toInt := by
+              rw [Int64.toInt_add, hm1p]; exact bmod64_eq (by unfold InSmall smallMLim at h2; omega) (by unfold InSmall smallMLim at h2; omega)
+            have he1_eq' : e1.toInt = e2.toInt + ((e1 - e2).toInt.toNat : Int) := by omega
+            split
+            · rename_i hs0
+              have hsum0 : m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) + m2.toInt = 0 := by rw [← hs, hs0]; rfl
+              simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, Decimal.i64Zero_eq]
+              rw [he1_eq', ten_zpow_add, Rat.zpow_natCast]
+              have : (m1.toInt : Rat) * (10 : Rat) ^ (e1 - e2).toInt.toNat + (m2.toInt : Rat) = 0 := by exact_mod_cast hsum0
+              push_cast; grind
+            · split
+              · simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hs]
+                rw [he1_eq', ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+              · simp only [value_ofDecimal, Decimal.val_normalize, Decimal.intPow10_eq]
+                rw [he1_eq, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+          · simp only [value_ofDecimal, Decimal.val_normalize, Decimal.intPow10_eq]
+            rw [he1_eq, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+        · rename_i hgt
+          have hlt : e1.toInt < e2.toInt := by
+            have hle : e1.toInt ≤ e2.toInt := Int32.le_iff_toInt_le.mp (Int32.not_lt.mp hgt)
+            have hne : e1.toInt ≠ e2.toInt := fun h => he (Int32.toInt_inj.mp h)
+            omega
+          have hsub : (e2 - e1).toInt = e2.toInt - e1.toInt := by
+            rw [Int32.toInt_sub]; exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
+          have he2_eq : e2.toInt = e1.toInt + ((e2.toInt - e1.toInt).toNat : Int) := by omega
+          dsimp only
+          split
+          · rename_i hfit
+            have hdiff_le : (e2 - e1).toInt ≤ 9 := Int32.le_iff_toInt_le.mp hfit.1
+            have hp : (Decimal.pow10_64_i32 (e2 - e1)).toInt = ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) :=
+              Decimal.pow10_64_i32_toInt _ (by omega) hdiff_le
+            have hpb : -(2000000000 : Int) ≤ (Decimal.pow10_64_i32 (e2 - e1)).toInt ∧
+                (Decimal.pow10_64_i32 (e2 - e1)).toInt ≤ 2000000000 := by
+              rw [hp]
+              have h10 : 10 ^ (e2 - e1).toInt.toNat ≤ 10 ^ 9 := Nat.pow_le_pow_right (by decide) (by omega)
+              have h10_0 : 0 ≤ ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
+              omega
+            have hmulb := Decimal.mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hfit.2.1, Int64.le_iff_toInt_le.mp hfit.2.2⟩ hpb
+            rw [hp] at hmulb
+            have hm2p : (m2 * Decimal.pow10_64_i32 (e2 - e1)).toInt = m2.toInt * ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) := by
+              rw [Int64.toInt_mul, hp]; exact bmod64_eq (by omega) (by omega)
+            have hs : (m1 + m2 * Decimal.pow10_64_i32 (e2 - e1)).toInt =
+                m1.toInt + m2.toInt * ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) := by
+              rw [Int64.toInt_add, hm2p]; exact bmod64_eq (by unfold InSmall smallMLim at h1; omega) (by unfold InSmall smallMLim at h1; omega)
+            have he2_eq' : e2.toInt = e1.toInt + ((e2 - e1).toInt.toNat : Int) := by omega
+            split
+            · rename_i hs0
+              have hsum0 : m1.toInt + m2.toInt * ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) = 0 := by rw [← hs, hs0]; rfl
+              simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, Decimal.i64Zero_eq]
+              rw [he2_eq', ten_zpow_add, Rat.zpow_natCast]
+              have : (m1.toInt : Rat) + (m2.toInt : Rat) * (10 : Rat) ^ (e2 - e1).toInt.toNat = 0 := by exact_mod_cast hsum0
+              push_cast; grind
+            · split
+              · simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hs]
+                rw [he2_eq', ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+              · simp only [value_ofDecimal, Decimal.val_normalize, Decimal.intPow10_eq]
+                rw [he2_eq, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+          · simp only [value_ofDecimal, Decimal.val_normalize, Decimal.intPow10_eq]
+            rw [he2_eq, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
+
+/-- **Sum**, exact, in the common unit (single-alloc unboxed `mkSmall` + `QUnit'.pow10` fast path). -/
+@[no_expose] def add (x y : @& Quantity k κ) : Quantity k κ :=
+  match x, y with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1, .mkSmall uy my ey _ h2 hz2 hnt2 =>
+    if ux.pow10 ≠ notPow10 ∧ uy.pow10 ≠ notPow10 then
+      if ux.pow10 = uy.pow10 then
+        addSmallCore ⟨ux, hdx⟩ mx ex h1 hz1 hnt1 my ey h2 hz2 hnt2
+      else if hmy0 : my = Decimal.i64Zero then
+        x
+      else
+        let shift : Int32 := uy.pow10.toInt32 - ux.pow10.toInt32
+        let ey' : Int32 := ey + shift
+        if hok : smallNegELim32 ≤ ey' ∧ ey' ≤ smallELim32 then
+          addSmallCore ⟨ux, hdx⟩ mx ex h1 hz1 hnt1 my ey'
+            ⟨h2.1, h2.2.1, Int32.le_iff_toInt_le.mp hok.1, Int32.le_iff_toInt_le.mp hok.2⟩
+            (fun hm => absurd hm hmy0) hnt2
+        else
+          ofDecimal (x.amount + y.amount.scalePow10 shift.toInt) ⟨ux, hdx⟩
+    else if ux.factor = uy.factor then
+      addSmallCore ⟨ux, hdx⟩ mx ex h1 hz1 hnt1 my ey h2 hz2 hnt2
+    else
+      ofValue (common x.qunit y.qunit).1 (x.value + y.value) (isDecimal_add_in (common_in x y).1 (common_in x y).2)
+  | _, _ =>
+    if x.unit.factor = y.unit.factor then ofDecimal (x.amount + y.amount) x.qunit
+    else ofValue (common x.qunit y.qunit).1 (x.value + y.value) (isDecimal_add_in (common_in x y).1 (common_in x y).2)
+
+@[no_expose] def neg (x : Quantity k κ) : Quantity k κ :=
+  match x with
+  | .mkSmall u m e hdim hins hze hnt =>
+    have hneg : (-m).toInt = -m.toInt := by
+      rw [Int64.toInt_neg]; exact bmod64_eq (by unfold InSmall smallMLim at hins; omega) (by unfold InSmall smallMLim at hins; omega)
+    .mkSmall u (-m) e hdim
+      (by rw [hneg]; unfold InSmall smallMLim at hins ⊢; omega)
+      (fun h0 => hze (Int64.toInt_inj.mp (by have := congrArg Int64.toInt h0; rw [hneg, Int64.toInt_zero] at this; rw [Int64.toInt_zero]; omega)))
+      (fun h0 => by rw [hneg]; have := hnt (fun h1 => h0 (Int64.toInt_inj.mp (by rw [hneg, h1]; rfl))); omega)
+  | .mkBig u m e hdim hout hze hnt =>
+    .mkBig u (-m) e hdim
+      (fun h => hout (by unfold InSmall smallMLim at h ⊢; omega))
+      (fun h => hze (by omega))
+      (fun h hmod => hnt (by omega) (by omega))
+
+/-- **Difference**, exact, in the common unit (single-alloc unboxed `mkSmall` + `QUnit'.pow10` fast path). -/
+@[no_expose] def sub (x y : Quantity k κ) : Quantity k κ :=
+  match x, y with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1, .mkSmall uy my ey _ h2 hz2 hnt2 =>
+    have hneg : (-my).toInt = -my.toInt := by
+      rw [Int64.toInt_neg]; exact bmod64_eq (by unfold InSmall smallMLim at h2; omega) (by unfold InSmall smallMLim at h2; omega)
+    have h2n : InSmall (-my).toInt ey.toInt := by rw [hneg]; unfold InSmall smallMLim at h2 ⊢; omega
+    have hz2n : -my = 0 → ey = 0 := fun h0 => hz2 (Int64.toInt_inj.mp (by have := congrArg Int64.toInt h0; rw [hneg, Int64.toInt_zero] at this; rw [Int64.toInt_zero]; omega))
+    have hnt2n : -my ≠ 0 → (-my).toInt % 10 ≠ 0 := fun h0 => by rw [hneg]; have := hnt2 (fun h1 => h0 (Int64.toInt_inj.mp (by rw [hneg, h1]; rfl))); omega
+    if ux.pow10 ≠ notPow10 ∧ uy.pow10 ≠ notPow10 then
+      if ux.pow10 = uy.pow10 then
+        addSmallCore ⟨ux, hdx⟩ mx ex h1 hz1 hnt1 (-my) ey h2n hz2n hnt2n
+      else if hmy0 : my = 0 then
+        x
+      else
+        let shift : Int32 := uy.pow10.toInt32 - ux.pow10.toInt32
+        let ey' : Int32 := ey + shift
+        if hok : smallNegELim32 ≤ ey' ∧ ey' ≤ smallELim32 then
+          addSmallCore ⟨ux, hdx⟩ mx ex h1 hz1 hnt1 (-my) ey'
+            ⟨h2n.1, h2n.2.1, Int32.le_iff_toInt_le.mp hok.1, Int32.le_iff_toInt_le.mp hok.2⟩
+            (fun hm => absurd (Int64.toInt_inj.mp (by have := congrArg Int64.toInt hm; rw [hneg, Int64.toInt_zero] at this; rw [Int64.toInt_zero]; omega)) hmy0) hnt2n
+        else
+          ofDecimal (x.amount - y.amount.scalePow10 shift.toInt) ⟨ux, hdx⟩
+    else if ux.factor = uy.factor then
+      addSmallCore ⟨ux, hdx⟩ mx ex h1 hz1 hnt1 (-my) ey h2n hz2n hnt2n
+    else
+      ofValue (common x.qunit y.qunit).1 (x.value - y.value) (by
+        rw [Rat.sub_eq_add_neg]; exact isDecimal_add_in (common_in x y).1 (isDecimal_neg_in (common_in x y).2))
+  | _, _ =>
+    if x.unit.factor = y.unit.factor then ofDecimal (x.amount - y.amount) x.qunit
+    else ofValue (common x.qunit y.qunit).1 (x.value - y.value) (by
+      rw [Rat.sub_eq_add_neg]; exact isDecimal_add_in (common_in x y).1 (isDecimal_neg_in (common_in x y).2))
 
 instance : Add (Quantity k κ) := ⟨add⟩
 instance : Neg (Quantity k κ) := ⟨neg⟩
 instance : Sub (Quantity k κ) := ⟨sub⟩
 
 @[simp] theorem value_add (x y : Quantity k κ) : (x + y).value = x.value + y.value := by
-  show (add x y).value = _
-  unfold add; split
-  · rename_i h; simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, h]; grind
-  · split
-    · rename_i h
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
-      have hxf : x.unit.factor = 1000 := by
-        have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-      simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
-      have h10 : (10 : Rat) ^ (-3 : Int32).toInt * 1000 = 1 := by
-        rw [show (-3 : Int32).toInt = -((3 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
-      grind
-    · split
-      · rename_i h
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-        obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
-        have hxf : x.unit.factor = 100 := by
-          have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-        simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
-        have h10 : (10 : Rat) ^ (-2 : Int32).toInt * 100 = 1 := by
-          rw [show (-2 : Int32).toInt = -((2 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
-        grind
-      · split
-        · rename_i h
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-          obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
-          have hxf : x.unit.factor = 10 := by
-            have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-          simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
-          have h10 : (10 : Rat) ^ (-1 : Int32).toInt * 10 = 1 := by
-            rw [show (-1 : Int32).toInt = -((1 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+  change (add x y).value = _
+  match x with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1 =>
+    match y with
+    | .mkSmall uy my ey hdy h2 hz2 hnt2 =>
+      simp only [add]
+      split
+      · rename_i hp
+        have ⟨hfux, hlo1, hhi1⟩ := ux.pow10_spec hp.1
+        have ⟨hfuy, hlo2, hhi2⟩ := uy.pow10_spec hp.2
+        split
+        · rename_i hpEq
+          rw [value_addSmallCore]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfux, hfuy, hpEq]
           grind
         · split
-          · rename_i h
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-            obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
-            have hxf : x.unit.factor = 1000000 := by
-              have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-            simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
-            have h10 : (10 : Rat) ^ (-6 : Int32).toInt * 1000000 = 1 := by
-              rw [show (-6 : Int32).toInt = -((6 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
-            grind
-          · split
-            · rename_i h
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-              obtain ⟨hx1, hyden⟩ := h
-              have hyf : y.unit.factor = (y.unit.factor.num : Rat) := by
-                have heq := rat_eq_num_div_den y.unit.factor; rw [hyden] at heq; grind
-              simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, hx1, Rat.mul_one]
-              split
-              · rename_i h1000; rw [Decimal.val_scalePow10Small, hyf, h1000]; rfl
-              · split
-                · rename_i h100; rw [Decimal.val_scalePow10Small, hyf, h100]; rfl
-                · split
-                  · rename_i h10; rw [Decimal.val_scalePow10Small, hyf, h10]; rfl
-                  · split
-                    · rename_i h1e6; rw [Decimal.val_scalePow10Small, hyf, h1e6]; rfl
-                    · rw [Decimal.val_mulSmallInt, ← hyf]
-            · exact value_ofValue ..
+          · rename_i hmy0
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hmy0, Decimal.i64Zero_eq]; push_cast; grind
+          · have hsh : (uy.pow10.toInt32 - ux.pow10.toInt32).toInt = uy.pow10.toInt - ux.pow10.toInt := by
+              rw [Int32.toInt_sub, int8_toInt32_toInt, int8_toInt32_toInt]
+              exact bmod32_eq (by omega) (by omega)
+            have hpow : (10 : Rat) ^ (uy.pow10.toInt - ux.pow10.toInt) * (10 : Rat) ^ ux.pow10.toInt = (10 : Rat) ^ uy.pow10.toInt := by
+              rw [← ten_zpow_add]; congr 1; omega
+            split
+            · erw [value_addSmallCore]
+              have hey' : (ey + (uy.pow10.toInt32 - ux.pow10.toInt32)).toInt = ey.toInt + (uy.pow10.toInt - ux.pow10.toInt) := by
+                rw [Int32.toInt_add, hsh]; unfold InSmall smallELim at h2
+                exact bmod32_eq (by omega) (by omega)
+              simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfux, hfuy, hey', ten_zpow_add]
+              grind
+            · rw [value_ofDecimal, Decimal.val_add, Decimal.val_scalePow10, hsh]
+              simp only [value, unit, amount, hfux, hfuy]
+              grind
+      · split
+        · rename_i _ hEq
+          rw [value_addSmallCore]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hEq]
+          grind
+        · exact value_ofValue ..
+    | .mkBig .. =>
+      simp only [add]; split
+      · rename_i h; rw [value_ofDecimal, Decimal.val_add]; simp only [value, qunit, h]; grind
+      · exact value_ofValue ..
+  | .mkBig .. =>
+    simp only [add]; split
+    · rename_i h; rw [value_ofDecimal, Decimal.val_add]; simp only [value, qunit, h]; grind
+    · exact value_ofValue ..
+
 @[simp] theorem value_neg (x : Quantity k κ) : (-x).value = -x.value := by
-  show (-x.amount).val * x.unit.factor = -(x.amount.val * x.unit.factor); simp; grind
+  change (neg x).value = -x.value
+  match x with
+  | .mkSmall u m e hdim hins hze hnt =>
+    simp only [neg, value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp]
+    have hneg : (-m).toInt = -m.toInt := by
+      rw [Int64.toInt_neg]; exact bmod64_eq (by unfold InSmall smallMLim at hins; omega) (by unfold InSmall smallMLim at hins; omega)
+    rw [hneg]; push_cast; grind
+  | .mkBig u m e hdim hout hze hnt =>
+    simp only [neg, value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp]; push_cast; grind
+
 @[simp] theorem value_sub (x y : Quantity k κ) : (x - y).value = x.value - y.value := by
-  show (sub x y).value = _
-  unfold sub; split
-  · rename_i h; simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_sub, h]; grind
-  · exact value_ofValue ..
+  change (sub x y).value = _
+  match x with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1 =>
+    match y with
+    | .mkSmall uy my ey hdy h2 hz2 hnt2 =>
+      have hneg : (-my).toInt = -my.toInt := by
+        rw [Int64.toInt_neg]; exact bmod64_eq (by unfold InSmall smallMLim at h2; omega) (by unfold InSmall smallMLim at h2; omega)
+      simp only [sub]
+      split
+      · rename_i hp
+        have ⟨hfux, hlo1, hhi1⟩ := ux.pow10_spec hp.1
+        have ⟨hfuy, hlo2, hhi2⟩ := uy.pow10_spec hp.2
+        split
+        · rename_i hpEq
+          rw [value_addSmallCore]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfux, hfuy, hpEq, hneg]
+          push_cast; grind
+        · split
+          · rename_i hmy0
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hmy0]; push_cast; grind
+          · have hsh : (uy.pow10.toInt32 - ux.pow10.toInt32).toInt = uy.pow10.toInt - ux.pow10.toInt := by
+              rw [Int32.toInt_sub, int8_toInt32_toInt, int8_toInt32_toInt]
+              exact bmod32_eq (by omega) (by omega)
+            have hpow : (10 : Rat) ^ (uy.pow10.toInt - ux.pow10.toInt) * (10 : Rat) ^ ux.pow10.toInt = (10 : Rat) ^ uy.pow10.toInt := by
+              rw [← ten_zpow_add]; congr 1; omega
+            split
+            · erw [value_addSmallCore]
+              have hey' : (ey + (uy.pow10.toInt32 - ux.pow10.toInt32)).toInt = ey.toInt + (uy.pow10.toInt - ux.pow10.toInt) := by
+                rw [Int32.toInt_add, hsh]; unfold InSmall smallELim at h2
+                exact bmod32_eq (by omega) (by omega)
+              simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfux, hfuy, hneg, hey', ten_zpow_add]
+              push_cast; grind
+            · rw [value_ofDecimal, Decimal.val_sub, Decimal.val_scalePow10, hsh]
+              simp only [value, unit, amount, hfux, hfuy]
+              grind
+      · split
+        · rename_i _ hEq
+          rw [value_addSmallCore]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hEq, hneg]
+          push_cast; grind
+        · exact value_ofValue ..
+    | .mkBig .. =>
+      simp only [sub]; split
+      · rename_i h; rw [value_ofDecimal, Decimal.val_sub]; simp only [value, qunit, h]; grind
+      · exact value_ofValue ..
+  | .mkBig .. =>
+    simp only [sub]; split
+    · rename_i h; rw [value_ofDecimal, Decimal.val_sub]; simp only [value, qunit, h]; grind
+    · exact value_ofValue ..
 
 /-- **The sum's laws**, up to equivalence (units may differ): commutative, associative, with zero and opposites. -/
 theorem add_comm (x y : Quantity k κ) : equiv (x + y) (y + x) := by simp [equiv]; grind
@@ -680,12 +1169,67 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
       · rw [← h]; grind
     rw [Rat.abs_of_nonneg this]
 
-/-- **Product**: dimensions multiply, units multiply, exact. -/
-def mul (x : Quantity a κ₁) (y : Quantity b κ₂) : Quantity (a.mul b) :=
-  make (x.amount * y.amount) ⟨x.unit.mul y.unit, by simp [x.dimension_eq, y.dimension_eq]⟩
+/-- **Product**: dimensions multiply, units multiply, exact (single-alloc unboxed `mkSmall` fast path). -/
+@[no_expose] def mul (x : @& Quantity a κ₁) (y : @& Quantity b κ₂) : Quantity (a.mul b) :=
+  match x, y with
+  | .mkSmall ux mx ex hdx h1 _ _, .mkSmall uy my ey hdy h2 _ _ =>
+    let u : QUnit' := ux.mul uy
+    have hdu : u.dimension = a.mul b := by simp only [u, QUnit'.mul_dimension, hdx, hdy]
+    if hm0 : mx = 0 ∨ my = 0 then
+      .mkSmall u 0 0 hdu (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+    else if hmul : smallNegMulLim64 ≤ mx ∧ mx ≤ smallMulLim64 ∧ smallNegMulLim64 ≤ my ∧ my ≤ smallMulLim64 then
+      let p := mx * my
+      let pe := ex + ey
+      have hpe : pe.toInt = ex.toInt + ey.toInt := by
+        dsimp only [pe]; rw [Int32.toInt_add]
+        exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
+      have hprod := Decimal.mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hmul.1, Int64.le_iff_toInt_le.mp hmul.2.1⟩
+                                  ⟨Int64.le_iff_toInt_le.mp hmul.2.2.1, Int64.le_iff_toInt_le.mp hmul.2.2.2⟩
+      have hp : p.toInt = mx.toInt * my.toInt := by
+        dsimp only [p]; rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+      if hok : p ≠ 0 ∧ p % 10 ≠ 0 ∧ smallNegELim32 ≤ pe ∧ pe ≤ smallELim32 then
+        .mkSmall u p pe hdu
+          ⟨by rw [hp]; exact hprod.1, by rw [hp]; exact hprod.2,
+           Int32.le_iff_toInt_le.mp hok.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2⟩
+          (fun h0 => absurd h0 hok.1) (fun _ => int64_mod10_ne_zero hok.2.1)
+      else
+        ofDecimal (Decimal.normalize (mx.toInt * my.toInt) (ex.toInt + ey.toInt)) ⟨u, hdu⟩
+    else
+      ofDecimal (Decimal.normalize (mx.toInt * my.toInt) (ex.toInt + ey.toInt)) ⟨u, hdu⟩
+  | _, _ =>
+    ofDecimal (x.amount * y.amount) ⟨x.unit.mul y.unit, by simp [x.dimension_eq, y.dimension_eq]⟩
 
 @[simp] theorem value_mul (x : Quantity a κ₁) (y : Quantity b κ₂) : (mul x y).value = x.value * y.value := by
-  simp only [mul, make_unit, make_amount, value, QUnit'.mul_factor, Decimal.val_mul]; grind
+  match x with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1 =>
+    match y with
+    | .mkSmall uy my ey hdy h2 hz2 hnt2 =>
+      simp only [mul]
+      split
+      · rename_i hm0
+        rcases hm0 with h0 | h0 <;> (simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, h0]; push_cast; grind)
+      · split
+        · rename_i _ hmul
+          have hpe : (ex + ey).toInt = ex.toInt + ey.toInt := by
+            rw [Int32.toInt_add]
+            exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
+          have hprod := Decimal.mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hmul.1, Int64.le_iff_toInt_le.mp hmul.2.1⟩
+                                      ⟨Int64.le_iff_toInt_le.mp hmul.2.2.1, Int64.le_iff_toInt_le.mp hmul.2.2.2⟩
+          have hp : (mx * my).toInt = mx.toInt * my.toInt := by
+            rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+          split
+          · simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hp, hpe, QUnit'.mul_factor, ten_zpow_add]
+            push_cast; grind
+          · rw [value_ofDecimal, Decimal.val_normalize]
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.mul_factor, ten_zpow_add]
+            push_cast; grind
+        · rw [value_ofDecimal, Decimal.val_normalize]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.mul_factor, ten_zpow_add]
+          push_cast; grind
+    | .mkBig .. =>
+      unfold mul; rw [value_ofDecimal, Decimal.val_mul]; simp only [value, QUnit'.mul_factor]; grind
+  | .mkBig .. =>
+    unfold mul; rw [value_ofDecimal, Decimal.val_mul]; simp only [value, QUnit'.mul_factor]; grind
 
 /-- **Exact quotient**: dimensions divide, units divide, and the quotient of the amounts is split by `split` into a decimal
 amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km/h`, `1 km ÷ 3 min` is `1 km/min×1/3`
@@ -711,7 +1255,7 @@ theorem divide_value {x : Quantity a κ₁} {y : Quantity b κ₂} {r} (h : divi
     simp only [Except.ok.injEq] at h; subst h
     have hs := split_val (x.amount.val / y.amount.val)
     have := Rat.ne_of_gt y.unit.pos
-    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div, QUnit'.mul_factor, QUnit'.inv_factor]
+    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div, QUnit'.mul_factor, QUnit'.inv_factor, QUnit'.ofFactor_factor]
     generalize split (x.amount.val / y.amount.val) = p at *
     obtain ⟨d, f⟩ := p
     simp only at hs ⊢
@@ -739,15 +1283,14 @@ theorem powWithin_value {x : Quantity k κ} {n : Int} {r} (h : x.powWithin n = .
   split at h
   · rename_i m
     simp only [Except.ok.injEq] at h; subst h
-    simp only [value, make_amount, make_unit, Decimal.val_npow, QUnit'.pow]
+    simp only [value, make_amount, make_unit, Decimal.val_npow, QUnit'.pow, QUnit'.ofFactor_factor]
     rw [Int.ofNat_eq_natCast, Rat.zpow_natCast, Rat.zpow_natCast, rat_mul_pow]
   · rename_i m
     split at h
     · simp at h
     · simp only [Except.ok.injEq] at h; subst h
       have hs := split_val (x.amount.val ^ (m + 1))⁻¹
-      show (split (x.amount.val ^ (m + 1))⁻¹).1.val * ((x.unit.factor ^ Int.negSucc m) * (split (x.amount.val ^ (m + 1))⁻¹).2.1)
-        = (x.amount.val * x.unit.factor) ^ Int.negSucc m
+      rw [value_make]; simp only [QUnit'.times, QUnit'.pow, QUnit'.ofFactor_factor, value]
       have e : ∀ q : Rat, q ^ Int.negSucc m = (q ^ (m + 1))⁻¹ := fun q => by
         rw [show Int.negSucc m = -((m + 1 : Nat) : Int) by omega, Rat.zpow_neg, Rat.zpow_natCast]
       generalize split (x.amount.val ^ (m + 1))⁻¹ = p at *
@@ -764,10 +1307,10 @@ def maxPowerBits : Nat := 2 ^ 22
 /-- **The value-normal form**: the value as `split` writes it, a decimal amount in the dimension's base unit times the
 factor with no finite decimal; a function of the value alone (`normalForm_value`). -/
 def normalForm (x : Quantity k κ) : Quantity k κ :=
-  (make (split x.value).1 (⟨⟨k, (split x.value).2.1, (split x.value).2.2⟩, rfl⟩ : QUnit k)).adopt
+  (make (split x.value).1 (⟨QUnit'.ofFactor k (split x.value).2.1 (split x.value).2.2, rfl⟩ : QUnit k)).adopt
 
 theorem normalForm_value (x : Quantity k κ) : x.normalForm.value = x.value := by
-  show (split x.value).1.val * (split x.value).2.1 = x.value
+  simp only [normalForm, value_adopt, value_make, QUnit'.ofFactor_factor]
   exact split_val x.value
 
 /-- The bits a power by `n` computes, from the amount and the factor. -/

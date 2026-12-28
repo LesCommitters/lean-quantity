@@ -118,7 +118,7 @@ def vocabulary (defs : List (String × List (String × Factor))) : Except String
       if numberLike sym then throw s!"symbol {sym} reads as part of a number, or holds an invisible character"
       if bases.contains sym then throw s!"symbol {sym} names a dimension"
       let some r := f.value? | throw s!"factor of {sym} is not a positive decimal within {maxFactorBits} bits"
-      table := table ++ [(sym, ⟨k, r.1, r.2⟩)]
+      table := table ++ [(sym, QUnit'.ofFactor k r.1 r.2)]
   if hb : basesValid bases = true then
     if h : table.checked = true then return ⟨table, bases, h, hb, []⟩ else throw "a symbol is declared twice"
   else throw "a dimension name reads as part of a number, or holds an invisible character"

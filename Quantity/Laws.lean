@@ -70,16 +70,24 @@ instance : One QUnit' := ⟨QUnit'.one⟩
 instance : Inv QUnit' := ⟨QUnit'.inv⟩
 
 instance : CommGroup QUnit' where
-  mul_assoc a b c := QUnit'.ext (Dimension.mul_assoc _ _ _) (by
+  mul_assoc a b c := QUnit'.ext (by
+    change ((a.mul b).mul c).dimension = (a.mul (b.mul c)).dimension
+    simp only [QUnit'.mul_dimension]; exact Dimension.mul_assoc _ _ _) (by
     change ((a.mul b).mul c).factor = (a.mul (b.mul c)).factor
     simp only [QUnit'.mul_factor]; grind)
-  mul_comm a b := QUnit'.ext (Dimension.mul_comm _ _) (by
+  mul_comm a b := QUnit'.ext (by
+    change (a.mul b).dimension = (b.mul a).dimension
+    simp only [QUnit'.mul_dimension]; exact Dimension.mul_comm _ _) (by
     change (a.mul b).factor = (b.mul a).factor
     simp only [QUnit'.mul_factor]; grind)
-  one_mul a := QUnit'.ext (Dimension.one_mul _) (by
+  one_mul a := QUnit'.ext (by
+    change (QUnit'.one.mul a).dimension = a.dimension
+    simp only [QUnit'.mul_dimension, QUnit'.one, QUnit'.base]; exact Dimension.one_mul _) (by
     change (QUnit'.one.mul a).factor = a.factor
     simp only [QUnit'.mul_factor, QUnit'.one, QUnit'.base]; grind)
-  mul_inv a := QUnit'.ext (Dimension.mul_inv _) (by
+  mul_inv a := QUnit'.ext (by
+    change (a.mul a.inv).dimension = QUnit'.one.dimension
+    simp only [QUnit'.mul_dimension, QUnit'.inv_dimension, QUnit'.one, QUnit'.base]; exact Dimension.mul_inv _) (by
     change (a.mul a.inv).factor = 1
     simp only [QUnit'.mul_factor, QUnit'.inv_factor]; have := Rat.ne_of_gt a.pos; grind)
 
@@ -95,7 +103,7 @@ instance : CommGroup PosRat where
   mul_inv a := Subtype.ext (show a.1 * a.1⁻¹ = 1 by have := Rat.ne_of_gt a.2; grind)
 
 /-- **A unit's dimension** is a morphism: units are graded by dimensions. -/
-def unitDimension : GroupHom QUnit' Dimension := ⟨QUnit'.dimension, rfl, fun _ _ => rfl⟩
+def unitDimension : GroupHom QUnit' Dimension := ⟨QUnit'.dimension, rfl, fun a b => QUnit'.mul_dimension a b⟩
 
 /-- **A unit's factor** is a morphism to the positive rationals. -/
 def unitFactor : GroupHom QUnit' PosRat :=
@@ -104,11 +112,8 @@ def unitFactor : GroupHom QUnit' PosRat :=
 /-- **Values multiply along dimensions**: `value (x·y) = value x · value y`, the product landing in the product of the
 dimensions (a graded morphism). -/
 theorem valueMul {a b : Dimension} (x : Quantity a) (y : Quantity b) :
-    (Quantity.mul x y).value = x.value * y.value ∧ (Quantity.mul x y).unit.dimension = a * b := by
-  refine ⟨Quantity.value_mul x y, ?_⟩
-  rw [Quantity.mul, Quantity.make_unit]
-  show (x.unit.mul y.unit).dimension = a.mul b
-  simp only [QUnit'.mul, x.dimension_eq, y.dimension_eq]
+    (Quantity.mul x y).value = x.value * y.value ∧ (Quantity.mul x y).unit.dimension = a * b :=
+  ⟨Quantity.value_mul x y, (Quantity.mul x y).dimension_eq⟩
 
 /-- **An action** of displacements `D` (with zero and addition) on positions `P`, measured by `m`: acting by zero
 does nothing, acting twice is acting by the sum. -/

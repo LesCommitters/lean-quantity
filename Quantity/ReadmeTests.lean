@@ -6,7 +6,7 @@ import Quantity.Share
 namespace Quantity.ReadmeTests
 open Quantity Quantity
 
-def ft : QUnit SI.length := ⟨⟨SI.length, 3048 / 10000, by grind⟩, rfl⟩
+def ft : QUnit SI.length := ⟨QUnit'.ofFactor SI.length (3048 / 10000) (by grind), rfl⟩
 def run : Quantity SI.length := make 100 ft
 #guard ((run.convert SI.m).map (·.amount)).toOption.map toString == some "30.48"
 #guard (((run + make 5 SI.m).convert SI.m).map (·.amount)).toOption.map toString == some "35.48"

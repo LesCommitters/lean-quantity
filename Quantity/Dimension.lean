@@ -31,8 +31,15 @@ theorem str_trichotomy (a b : String) : a < b ∨ a = b ∨ b < a := by
 def Canon (l : List (String × Int)) : Prop :=
   l.Pairwise (fun p q => p.1 < q.1) ∧ ∀ p ∈ l, p.2 ≠ 0
 
-/-- The hash of an entry list: a function of the entries, so equal dimensions have equal hashes. -/
-def entriesHash (l : List (String × Int)) : UInt64 := hash l
+/-- Order-independent XOR-sum hash of an entry list: equal dimensions have equal hashes, AND
+disjoint 1-entry dimensions multiply their hashes in a single XOR instruction (`a.hash ^^^ b.hash`)! -/
+def entriesHash : List (String × Int) → UInt64
+  | [] => 0
+  | (s, e) :: rest => mixHash (hash s) (hash e) ^^^ entriesHash rest
+
+theorem entriesHash_pair (p q : String × Int) :
+    entriesHash [p, q] = entriesHash [p] ^^^ entriesHash [q] := by
+  simp only [entriesHash, UInt64.xor_zero]
 
 /-- **A dimension**: a canonical exponent map, with its hash cached (a function of its entries: `hash_eq`), so two
 different dimensions are told apart in one comparison. -/
@@ -231,10 +238,48 @@ theorem merge_canon : ∀ (xs ys : List (String × Int)), Canon xs → Canon ys 
           · exact ih.2 p hp
   termination_by xs ys => xs.length + ys.length
 
-/-- **The product of two dimensions**: exponents add (`expOf_merge`), the result canonical (`merge_canon`). -/
-def Dimension.mul (a b : Dimension) : Dimension := Dimension.ofCanon (merge a.entries b.entries) (merge_canon _ _ a.canon b.canon)
+/-- **The product of two dimensions**: exponents add (`expOf_merge`), the result canonical (`merge_canon`).
+Fast O(1) XOR-hash path for disjoint single-entry dimensions (`m * s`, `kg * m`, etc.). -/
+def Dimension.mul (a b : @& Dimension) : Dimension :=
+  match a, b with
+  | ⟨[p], ha, hha, heha⟩, ⟨[q], hb, hhb, hehb⟩ =>
+    if hpq : p.1 < q.1 then
+      ⟨p :: [q],
+       ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hpq; cases hr), hb.1⟩,
+        fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact ha.2 _ (List.mem_cons_self ..); exact hb.2 r hr)⟩,
+       hha ^^^ hhb,
+       by rw [heha, hehb, entriesHash_pair]⟩
+    else if hqp : q.1 < p.1 then
+      ⟨q :: [p],
+       ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hqp; cases hr), ha.1⟩,
+        fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hb.2 _ (List.mem_cons_self ..); exact ha.2 r hr)⟩,
+       hha ^^^ hhb,
+       by rw [heha, hehb, entriesHash_pair, UInt64.xor_comm]⟩
+    else
+      Dimension.ofCanon (merge [p] [q]) (merge_canon _ _ ha hb)
+  | a, b => Dimension.ofCanon (merge a.entries b.entries) (merge_canon _ _ a.canon b.canon)
 
-theorem Dimension.exp_mul (a b : Dimension) (x : String) : (a.mul b).exp x = a.exp x + b.exp x := expOf_merge _ _ x
+theorem Dimension.exp_mul (a b : Dimension) (x : String) : (a.mul b).exp x = a.exp x + b.exp x := by
+  cases a with | mk ea ha hha heha =>
+  cases b with | mk eb hb hhb hehb =>
+  cases ea with
+  | nil => exact expOf_merge [] eb x
+  | cons p ps =>
+    cases ps with
+    | nil =>
+      cases eb with
+      | nil => exact expOf_merge [p] [] x
+      | cons q qs =>
+        cases qs with
+        | nil =>
+          simp only [Dimension.mul]
+          split
+          · simp only [Dimension.exp, expOf]; omega
+          · split
+            · simp only [Dimension.exp, expOf]; omega
+            · exact expOf_merge [p] [q] x
+        | cons r rs => exact expOf_merge [p] (q :: r :: rs) x
+    | cons r rs => exact expOf_merge (p :: r :: rs) eb x
 
 /-- A name below every name of a list has exponent 0 there. -/
 theorem expOf_below (x : String) : ∀ (l : List (String × Int)), (∀ p ∈ l, x < p.1) → expOf l x = 0

@@ -48,8 +48,8 @@ def strict := mk billing { read := Reading.strict }
 -- a unit without finite decimals needs a precision
 def hourly : Vocabulary := vocabularyOrPanic [("s", [("min", "60"), ("h", "3600")])]
 def sK := Dimension.base "s"
-def minute : QUnit sK := ⟨⟨sK, 60, by grind⟩, rfl⟩
-def hourU : QUnit' := ⟨sK, 3600, by grind⟩
+def minute : QUnit sK := ⟨QUnit'.ofFactor sK 60 (by grind), rfl⟩
+def hourU : QUnit' := QUnit'.ofFactor sK 3600 (by grind)
 #guard (encode (mk hourly { unit := .preferred [("s", ["h"])] }) (Quantity.make 1 minute)) matches .error _
 #guard enc (mk hourly { unit := .preferred [("s", ["h"])], precision := some { scale := some 4, mode := .halfEven } })
   (Quantity.make 1 minute) == "0.0167 h"
@@ -449,7 +449,7 @@ def squared : Nat → Quantity ((Dimension.parse "m").getD Dimension.one) → Σ
 
 -- a writer in the base unit decides from the value: 1 m, and 10^-30000 in a unit of 10^30000 m, are both `1 m`
 def siBase : Codec := match codec SI.vocabulary { unit := .base } with | .ok c => c | .error e => panic! e
-def hugeM : QUnit ((Dimension.parse "m").getD Dimension.one) := ⟨⟨(Dimension.parse "m").getD Dimension.one, (10 : Rat) ^ (30000 : Nat), Rat.pow_pos (by decide)⟩, rfl⟩
+def hugeM : QUnit ((Dimension.parse "m").getD Dimension.one) := ⟨QUnit'.ofFactor ((Dimension.parse "m").getD Dimension.one) ((10 : Rat) ^ (30000 : Nat)) (Rat.pow_pos (by decide)), rfl⟩
 #guard (encode siBase (Quantity.make (Decimal.make 1 (-30000)) hugeM)).toOption == some "1 m"
 #guard (encode siBase (Quantity.make (Decimal.make 1 0) ⟨QUnit'.base ((Dimension.parse "m").getD Dimension.one), rfl⟩)).toOption == some "1 m"
 

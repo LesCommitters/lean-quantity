@@ -604,6 +604,65 @@ theorem mul_bound_2e9 {x y : Int}
     exact Nat.le_trans (Nat.mul_le_mul hx' hy') (by decide)
   omega
 
+/-- Top-level `Int64`/`Int32` constants so Lean emits direct C loads instead of `lean_uint64_once` atomic cells. -/
+def i64Zero : Int64 := 0
+def i64One : Int64 := 1
+def i64Ten : Int64 := 10
+def i64Hundred : Int64 := 100
+def i32Zero : Int32 := 0
+def i32One : Int32 := 1
+def i32Two : Int32 := 2
+def i32Nine : Int32 := 9
+@[simp] theorem i64Zero_eq : i64Zero = 0 := rfl
+@[simp] theorem i64One_eq : i64One = 1 := rfl
+@[simp] theorem i64Ten_eq : i64Ten = 10 := rfl
+@[simp] theorem i64Hundred_eq : i64Hundred = 100 := rfl
+@[simp] theorem i32Zero_eq : i32Zero = 0 := rfl
+@[simp] theorem i32One_eq : i32One = 1 := rfl
+@[simp] theorem i32Two_eq : i32Two = 2 := rfl
+@[simp] theorem i32Nine_eq : i32Nine = 9 := rfl
+def i64Pow10_1 : Int64 := 10
+def i64Pow10_2 : Int64 := 100
+def i64Pow10_3 : Int64 := 1000
+def i64Pow10_4 : Int64 := 10000
+def i64Pow10_5 : Int64 := 100000
+def i64Pow10_6 : Int64 := 1000000
+def i64Pow10_7 : Int64 := 10000000
+def i64Pow10_8 : Int64 := 100000000
+def i64Pow10_9 : Int64 := 1000000000
+
+/-- O(1) unboxed `Int64` power of 10 for `0 ≤ d ≤ 9` directly on `Int32` (C `switch`, zero `lean_once`!). -/
+@[inline] def pow10_64_i32 (d : Int32) : Int64 :=
+  match d.toUInt32 with
+  | 1 => i64Pow10_1
+  | 2 => i64Pow10_2
+  | 3 => i64Pow10_3
+  | 4 => i64Pow10_4
+  | 5 => i64Pow10_5
+  | 6 => i64Pow10_6
+  | 7 => i64Pow10_7
+  | 8 => i64Pow10_8
+  | 9 => i64Pow10_9
+  | _ => i64One
+
+theorem pow10_64_i32_toInt (d : Int32) (hlo : 0 ≤ d.toInt) (hhi : d.toInt ≤ 9) :
+    (pow10_64_i32 d).toInt = ((10 ^ d.toInt.toNat : Nat) : Int) := by
+  have hcases : d = 0 ∨ d = 1 ∨ d = 2 ∨ d = 3 ∨ d = 4 ∨ d = 5 ∨ d = 6 ∨ d = 7 ∨ d = 8 ∨ d = 9 := by
+    have : d.toInt = 0 ∨ d.toInt = 1 ∨ d.toInt = 2 ∨ d.toInt = 3 ∨ d.toInt = 4 ∨
+           d.toInt = 5 ∨ d.toInt = 6 ∨ d.toInt = 7 ∨ d.toInt = 8 ∨ d.toInt = 9 := by omega
+    rcases this with h | h | h | h | h | h | h | h | h | h
+    · exact Or.inl (Int32.toInt_inj.mp h)
+    · exact Or.inr (Or.inl (Int32.toInt_inj.mp h))
+    · exact Or.inr (Or.inr (Or.inl (Int32.toInt_inj.mp h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl (Int32.toInt_inj.mp h))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Int32.toInt_inj.mp h)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Int32.toInt_inj.mp h))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Int32.toInt_inj.mp h)))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Int32.toInt_inj.mp h))))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Int32.toInt_inj.mp h)))))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Int32.toInt_inj.mp h)))))))))
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
+
 /-- O(1) unboxed `Int64` power of 10 for `k ≤ 9`. -/
 def pow10_64 : Nat → Int64
   | 0 => 1
@@ -894,9 +953,9 @@ def add (a b : Decimal) : Decimal :=
     else if hm2 : m2 = 0 then
       a
     else if hgt : e2 < e1 then
-      let diff := (e1 - e2).toInt.toNat
+      let diff := e1 - e2
       if hfit : diff ≤ 9 ∧ smallNegMulLim64 ≤ m1 ∧ m1 ≤ smallMulLim64 then
-        let p := pow10_64 diff
+        let p := pow10_64_i32 diff
         let s := m1 * p + m2
         if hs0 : s = 0 then
           .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
@@ -910,9 +969,9 @@ def add (a b : Decimal) : Decimal :=
       else
         addGeneral a b
     else
-      let diff := (e2 - e1).toInt.toNat
+      let diff := e2 - e1
       if hfit : diff ≤ 9 ∧ smallNegMulLim64 ≤ m2 ∧ m2 ≤ smallMulLim64 then
-        let p := pow10_64 diff
+        let p := pow10_64_i32 diff
         let s := m1 + m2 * p
         if hs0 : s = 0 then
           .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
@@ -1260,19 +1319,20 @@ private theorem val_addGeneral (a b : Decimal) : (addGeneral a b).val = a.val + 
                 rw [Int32.toInt_sub]; exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
               split
               · rename_i hfit
-                have hp : (pow10_64 (e1 - e2).toInt.toNat).toInt = ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) :=
-                  pow10_64_toInt _ hfit.1
-                have hpb : -(2000000000 : Int) ≤ (pow10_64 (e1 - e2).toInt.toNat).toInt ∧
-                    (pow10_64 (e1 - e2).toInt.toNat).toInt ≤ 2000000000 := by
+                have hdiff_le : (e1 - e2).toInt ≤ 9 := Int32.le_iff_toInt_le.mp hfit.1
+                have hp : (pow10_64_i32 (e1 - e2)).toInt = ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) :=
+                  pow10_64_i32_toInt _ (by omega) hdiff_le
+                have hpb : -(2000000000 : Int) ≤ (pow10_64_i32 (e1 - e2)).toInt ∧
+                    (pow10_64_i32 (e1 - e2)).toInt ≤ 2000000000 := by
                   rw [hp]
-                  have h10 : 10 ^ (e1 - e2).toInt.toNat ≤ 10 ^ 9 := Nat.pow_le_pow_right (by decide) hfit.1
+                  have h10 : 10 ^ (e1 - e2).toInt.toNat ≤ 10 ^ 9 := Nat.pow_le_pow_right (by decide) (by omega)
                   have h10_0 : 0 ≤ ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
                   omega
                 have hmulb := mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hfit.2.1, Int64.le_iff_toInt_le.mp hfit.2.2⟩ hpb
                 rw [hp] at hmulb
-                have hm1p : (m1 * pow10_64 (e1 - e2).toInt.toNat).toInt = m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) := by
+                have hm1p : (m1 * pow10_64_i32 (e1 - e2)).toInt = m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) := by
                   rw [Int64.toInt_mul, hp]; exact bmod64_eq (by omega) (by omega)
-                have hs : (m1 * pow10_64 (e1 - e2).toInt.toNat + m2).toInt =
+                have hs : (m1 * pow10_64_i32 (e1 - e2) + m2).toInt =
                     m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) + m2.toInt := by
                   rw [Int64.toInt_add, hm1p]; exact bmod64_eq (by unfold InSmall smallMLim at h2; omega) (by unfold InSmall smallMLim at h2; omega)
                 have he1_eq : e1.toInt = e2.toInt + ((e1 - e2).toInt.toNat : Int) := by omega
@@ -1297,19 +1357,20 @@ private theorem val_addGeneral (a b : Decimal) : (addGeneral a b).val = a.val + 
                 rw [Int32.toInt_sub]; exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
               split
               · rename_i hfit
-                have hp : (pow10_64 (e2 - e1).toInt.toNat).toInt = ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) :=
-                  pow10_64_toInt _ hfit.1
-                have hpb : -(2000000000 : Int) ≤ (pow10_64 (e2 - e1).toInt.toNat).toInt ∧
-                    (pow10_64 (e2 - e1).toInt.toNat).toInt ≤ 2000000000 := by
+                have hdiff_le : (e2 - e1).toInt ≤ 9 := Int32.le_iff_toInt_le.mp hfit.1
+                have hp : (pow10_64_i32 (e2 - e1)).toInt = ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) :=
+                  pow10_64_i32_toInt _ (by omega) hdiff_le
+                have hpb : -(2000000000 : Int) ≤ (pow10_64_i32 (e2 - e1)).toInt ∧
+                    (pow10_64_i32 (e2 - e1)).toInt ≤ 2000000000 := by
                   rw [hp]
-                  have h10 : 10 ^ (e2 - e1).toInt.toNat ≤ 10 ^ 9 := Nat.pow_le_pow_right (by decide) hfit.1
+                  have h10 : 10 ^ (e2 - e1).toInt.toNat ≤ 10 ^ 9 := Nat.pow_le_pow_right (by decide) (by omega)
                   have h10_0 : 0 ≤ ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
                   omega
                 have hmulb := mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hfit.2.1, Int64.le_iff_toInt_le.mp hfit.2.2⟩ hpb
                 rw [hp] at hmulb
-                have hm2p : (m2 * pow10_64 (e2 - e1).toInt.toNat).toInt = m2.toInt * ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) := by
+                have hm2p : (m2 * pow10_64_i32 (e2 - e1)).toInt = m2.toInt * ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) := by
                   rw [Int64.toInt_mul, hp]; exact bmod64_eq (by omega) (by omega)
-                have hs : (m1 + m2 * pow10_64 (e2 - e1).toInt.toNat).toInt =
+                have hs : (m1 + m2 * pow10_64_i32 (e2 - e1)).toInt =
                     m1.toInt + m2.toInt * ((10 ^ (e2 - e1).toInt.toNat : Nat) : Int) := by
                   rw [Int64.toInt_add, hm2p]; exact bmod64_eq (by unfold InSmall smallMLim at h1; omega) (by unfold InSmall smallMLim at h1; omega)
                 have he2_eq : e2.toInt = e1.toInt + ((e2 - e1).toInt.toNat : Int) := by omega

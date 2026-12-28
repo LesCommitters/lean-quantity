@@ -76,7 +76,7 @@ def kelvin : Scale temperature := ⟨K, Quantity.make 0 K, "K", none⟩
 /-- **The Celsius scale**: kelvins from `273.15 K`. -/
 def celsius : Scale temperature := ⟨K, Quantity.make (Decimal.make 27315 (-2)) K, "°C", none⟩
 /-- The degree Fahrenheit: `5/9 K`. -/
-def degreeFahrenheit : QUnit temperature := ⟨⟨temperature, 5 / 9, by grind⟩, rfl⟩
+def degreeFahrenheit : QUnit temperature := ⟨QUnit'.ofFactor temperature (5 / 9) (by grind), rfl⟩
 /-- **The Fahrenheit scale**: degrees of `5/9 K` from `459.67` of them above `0 K`. -/
 def fahrenheit : Scale temperature :=
   ⟨degreeFahrenheit, Quantity.make (Decimal.make 45967 (-2)) degreeFahrenheit, "°F", none⟩
@@ -103,7 +103,7 @@ def toDuration (q : Quantity time) : Outcome Std.Time.Duration :=
 
 theorem fromDuration_value (d : Std.Time.Duration) :
     (fromDuration d).value = (d.toNanoseconds.val : Rat) / (10 : Rat) ^ (9 : Nat) := by
-  simp only [fromDuration, Quantity.value_make, Decimal.val_ofInt, nanosecond, QUnit'.decimal]
+  simp only [fromDuration, Quantity.value_make, Decimal.val_ofInt, nanosecond, QUnit'.decimal, QUnit'.ofFactor_factor]
   rw [show (-9 : Int) = -((9 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]
   have := ten_pow_ne 9; grind
 
