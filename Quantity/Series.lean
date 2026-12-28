@@ -7,11 +7,41 @@ public import Quantity.Quantity
 # Columnar Bulk Series (`QuantitySeries` and `CompactSeries`)
 
 Struct-of-Arrays (SoA) containers for homogeneous quantities sharing a unit and decimal scale.
-- `QuantitySeries`: contiguous `Array Int64` mantissas (exact overflow-safe `sum`, `min?`, `max?`).
-- `CompactSeries`: contiguous `Array Int32` mantissas (widening `Int32 → Int64` `sum` with zero overflow up to 4.29B elements).
+- `QuantitySeries`: contiguous `Array Int64` mantissas with kernel-proved exact overflow-safe `sum` (`sum_value`), `min?`, `max?`.
+- `CompactSeries`: contiguous `Array Int32` mantissas with kernel-proved 4-way unrolled widening `Int32 → Int64` `sum` (`sum_value`).
 -/
 
 namespace Quantity
+
+private theorem rat_foldl_add_shift (xs : List Rat) (init : Rat) :
+    xs.foldl (· + ·) init = init + xs.foldl (· + ·) 0 := by
+  induction xs generalizing init with
+  | nil => simp [Rat.add_zero]
+  | cons x xs ih =>
+    simp only [List.foldl_cons, Rat.zero_add]
+    rw [ih (init + x), ih x]
+    grind
+
+private theorem int_foldl_add_shift (xs : List Int) (init : Int) :
+    xs.foldl (· + ·) init = init + xs.foldl (· + ·) 0 := by
+  induction xs generalizing init with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.foldl_cons, Int.zero_add]
+    rw [ih (init + x), ih x]
+    omega
+
+private theorem map_value_foldl_eq {k : Dimension} {κ : Option String} (u : QUnit k) (scale : Int) (ms : List Int) :
+    ((ms.map fun m => ((Quantity.make (Decimal.make m scale) u).adopt : Quantity k κ)).map Quantity.value).foldl (· + ·) 0 =
+      ((ms.foldl (· + ·) 0 : Int) : Rat) * (10 : Rat) ^ scale * u.1.factor := by
+  induction ms with
+  | nil => simp
+  | cons m ms ih =>
+    simp only [List.map_cons, List.foldl_cons, Rat.zero_add, Int.zero_add]
+    rw [rat_foldl_add_shift, ih, int_foldl_add_shift ms m]
+    simp only [Quantity.value_adopt, Quantity.value_make, Decimal.val_make]
+    push_cast
+    grind
 
 /-- Columnar container for homogeneous quantities of dimension `k` sharing a unit and decimal scale (`m * 10^scale`). -/
 structure QuantitySeries (k : Dimension) (κ : Option String := none) where
@@ -36,26 +66,90 @@ def pushMantissa (s : QuantitySeries k κ) (m : Int64) : QuantitySeries k κ :=
 def get? (s : QuantitySeries k κ) (i : Nat) : Option (Quantity k κ) :=
   s.mantissas[i]?.map fun m => (Quantity.make (Decimal.make m.toInt s.scale) s.unit).adopt
 
+def toList (s : QuantitySeries k κ) : List (Quantity k κ) :=
+  s.mantissas.toList.map fun m => (Quantity.make (Decimal.make m.toInt s.scale) s.unit).adopt
+
+def sumLoop (m : Array Int64) (i : Nat) (acc : Int64) (big : Int) (spilled : Bool) : Int :=
+  if h : i < m.size then
+    let v := m[i]
+    let limit : Int64 := 4000000000000000000
+    let negLimit : Int64 := -4000000000000000000
+    if (acc > limit && v > 0) || (acc < negLimit && v < 0) || v > limit || v < negLimit then
+      sumLoop m (i + 1) 0 (big + acc.toInt + v.toInt) true
+    else
+      sumLoop m (i + 1) (acc + v) big spilled
+  else
+    if spilled then big + acc.toInt else acc.toInt
+termination_by m.size - i
+
+private theorem int64_add_toInt_of_bounds (a b : Int64)
+    (hlo : -9223372036854775808 ≤ a.toInt + b.toInt)
+    (hhi : a.toInt + b.toInt ≤ 9223372036854775807) :
+    (a + b).toInt = a.toInt + b.toInt := by
+  rw [Int64.toInt_add]
+  exact Int.bmod_eq_of_le (by omega) (by omega)
+
+private theorem sumLoop_eq (m : Array Int64) (i : Nat) (acc : Int64) (big : Int) (spilled : Bool)
+    (hsp : spilled = false → big = 0)
+    (hacc : -8000000000000000000 ≤ acc.toInt ∧ acc.toInt ≤ 8000000000000000000) :
+    sumLoop m i acc big spilled =
+      big + acc.toInt + ((m.toList.drop i).map Int64.toInt).foldl (· + ·) 0 := by
+  unfold sumLoop
+  split
+  · rename_i hi
+    have hdrop : m.toList.drop i = m[i] :: m.toList.drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons (by simpa using hi)]
+      simp
+    rw [hdrop, List.map_cons, List.foldl_cons, Int.zero_add, int_foldl_add_shift]
+    dsimp only
+    split
+    · rw [sumLoop_eq m (i + 1) 0 (big + acc.toInt + m[i].toInt) true (by intro h; cases h) (by decide)]
+      simp; omega
+    · rename_i hcond
+      have hbounds : -8000000000000000000 ≤ acc.toInt + m[i].toInt ∧ acc.toInt + m[i].toInt ≤ 8000000000000000000 := by
+        simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, not_or, not_and] at hcond
+        have hv1 : ¬ (4000000000000000000 < m[i].toInt) := by
+          intro hgt; exact hcond.1.2 (Int64.lt_iff_toInt_lt.mpr hgt)
+        have hv2 : ¬ (m[i].toInt < -4000000000000000000) := by
+          intro hlt; exact hcond.2 (Int64.lt_iff_toInt_lt.mpr hlt)
+        have hpos : 0 < m[i].toInt → ¬ (4000000000000000000 < acc.toInt) := fun h1 h2 =>
+          hcond.1.1.1 (Int64.lt_iff_toInt_lt.mpr h2) (Int64.lt_iff_toInt_lt.mpr h1)
+        have hneg : m[i].toInt < 0 → ¬ (acc.toInt < -4000000000000000000) := fun h1 h2 =>
+          hcond.1.1.2 (Int64.lt_iff_toInt_lt.mpr h2) (Int64.lt_iff_toInt_lt.mpr h1)
+        omega
+      have hadd : (acc + m[i]).toInt = acc.toInt + m[i].toInt :=
+        int64_add_toInt_of_bounds acc m[i] (by omega) (by omega)
+      rw [sumLoop_eq m (i + 1) (acc + m[i]) big spilled hsp (by rw [hadd]; exact hbounds), hadd]
+      omega
+  · rename_i hge
+    have hdrop : m.toList.drop i = [] := List.drop_eq_nil_of_le (by simpa using Nat.le_of_not_lt hge)
+    rw [hdrop]; cases spilled <;> simp [hsp]
+termination_by m.size - i
+
 /-- Exact sum of all elements in the series: accumulates in `Int64` registers and spills to arbitrary-precision `Int`
 only when approaching overflow, so the result is always 100% exact. -/
-def sum (s : QuantitySeries k κ) : Quantity k κ := Id.run do
-  let n := s.mantissas.size
-  if n == 0 then return (Quantity.make 0 s.unit).adopt
-  let limit : Int64 := 4000000000000000000
-  let negLimit : Int64 := -4000000000000000000
-  let mut acc : Int64 := 0
-  let mut big : Int := 0
-  let mut spilled : Bool := false
-  for h : i in [0:n] do
-    let v := s.mantissas[i]
-    if (acc > limit && v > 0) || (acc < negLimit && v < 0) || v > limit || v < negLimit then
-      big := big + acc.toInt + v.toInt
-      acc := 0
-      spilled := true
-    else
-      acc := acc + v
-  let total : Int := if spilled then big + acc.toInt else acc.toInt
-  (Quantity.make (Decimal.make total s.scale) s.unit).adopt
+def sum (s : QuantitySeries k κ) : Quantity k κ :=
+  if s.mantissas.size == 0 then (Quantity.make 0 s.unit).adopt
+  else
+    let total := sumLoop s.mantissas 0 0 0 false
+    (Quantity.make (Decimal.make total s.scale) s.unit).adopt
+
+/-- **Exactness theorem**: `QuantitySeries.sum` agrees identically with summing every element's `Quantity.value`. -/
+theorem sum_value (s : QuantitySeries k κ) :
+    s.sum.value = (s.toList.map Quantity.value).foldl (· + ·) 0 := by
+  unfold sum toList
+  have hmap : (s.mantissas.toList.map fun m => ((Quantity.make (Decimal.make m.toInt s.scale) s.unit).adopt : Quantity k κ)) =
+      (s.mantissas.toList.map Int64.toInt).map fun m => ((Quantity.make (Decimal.make m s.scale) s.unit).adopt : Quantity k κ) := by
+    rw [List.map_map]; rfl
+  rw [hmap, map_value_foldl_eq]
+  split
+  · rename_i h0
+    have hnil : s.mantissas.toList = [] := by
+      have : s.mantissas.size = 0 := by simpa using h0
+      exact Array.toList_eq_nil_iff.mpr (Array.eq_empty_of_size_eq_zero this)
+    simp [hnil, Quantity.value_adopt, Quantity.value_make]
+  · rw [sumLoop_eq s.mantissas 0 0 0 false (fun _ => rfl) (by decide)]
+    simp [Quantity.value_adopt, Quantity.value_make, Decimal.val_make]
 
 def min? (s : QuantitySeries k κ) : Option (Quantity k κ) := Id.run do
   if h0 : s.mantissas.size == 0 then return none
@@ -76,7 +170,7 @@ def max? (s : QuantitySeries k κ) : Option (Quantity k κ) := Id.run do
 end QuantitySeries
 
 /-- Compact `Int32` columnar container for homogeneous quantities whose mantissas fit in 32 bits.
-Exact `sum` widens directly into `Int64` with zero overflow up to 4.29 billion elements. -/
+Exact `sum` widens directly into `Int64` with zero overflow up to 2^31 elements (`sum_value`). -/
 structure CompactSeries (k : Dimension) (κ : Option String := none) where
   unit : QUnit k
   scale : Int
@@ -99,27 +193,129 @@ def pushMantissa (s : CompactSeries k κ) (m : Int32) : CompactSeries k κ :=
 def get? (s : CompactSeries k κ) (i : Nat) : Option (Quantity k κ) :=
   s.mantissas[i]?.map fun m => (Quantity.make (Decimal.make m.toInt s.scale) s.unit).adopt
 
-/-- 100% exact sum using 4-way unrolled bounds-proofed widening `Int32 → Int64` accumulation (zero overflow up to 4.29B elements). -/
-def sum (s : CompactSeries k κ) : Quantity k κ := Id.run do
-  let m := s.mantissas
-  let n := m.size
-  if n == 0 then return (Quantity.make 0 s.unit).adopt
-  let mut a0 : Int64 := 0
-  let mut a1 : Int64 := 0
-  let mut a2 : Int64 := 0
-  let mut a3 : Int64 := 0
-  let mut i : Nat := 0
-  while h : i + 3 < n do
-    a0 := a0 + m[i].toInt64
-    a1 := a1 + m[i + 1].toInt64
-    a2 := a2 + m[i + 2].toInt64
-    a3 := a3 + m[i + 3].toInt64
-    i := i + 4
-  let mut total : Int64 := (a0 + a1) + (a2 + a3)
-  while h : i < n do
-    total := total + m[i].toInt64
-    i := i + 1
-  (Quantity.make (Decimal.make total.toInt s.scale) s.unit).adopt
+def toList (s : CompactSeries k κ) : List (Quantity k κ) :=
+  s.mantissas.toList.map fun m => (Quantity.make (Decimal.make m.toInt s.scale) s.unit).adopt
+
+def sumTail (m : Array Int32) (i : Nat) (acc : Int64) : Int64 :=
+  if h : i < m.size then
+    sumTail m (i + 1) (acc + m[i].toInt64)
+  else
+    acc
+termination_by m.size - i
+
+def sumLoop4 (m : Array Int32) (i : Nat) (a0 a1 a2 a3 : Int64) : Int64 :=
+  if h : i + 3 < m.size then
+    sumLoop4 m (i + 4)
+      (a0 + m[i].toInt64)
+      (a1 + m[i + 1].toInt64)
+      (a2 + m[i + 2].toInt64)
+      (a3 + m[i + 3].toInt64)
+  else
+    sumTail m i ((a0 + a1) + (a2 + a3))
+termination_by m.size - i
+
+private theorem int32_toInt64_toInt (x : Int32) : x.toInt64.toInt = x.toInt := by
+  exact Int32.toInt_toInt64 x
+
+private theorem int32_bounds (x : Int32) : -2147483648 ≤ x.toInt ∧ x.toInt ≤ 2147483647 := by
+  have h1 := x.le_toInt
+  have h2 := x.toInt_lt
+  omega
+
+private theorem sumTail_toInt (m : Array Int32) (i : Nat) (acc : Int64)
+    (hbound : -(i : Int) * 2147483648 ≤ acc.toInt ∧ acc.toInt ≤ (i : Int) * 2147483648)
+    (hsize : m.size < 2147483648) :
+    (sumTail m i acc).toInt = acc.toInt + ((m.toList.drop i).map Int32.toInt).foldl (· + ·) 0 := by
+  unfold sumTail
+  split
+  · rename_i hi
+    have hdrop : m.toList.drop i = m[i] :: m.toList.drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons (by simpa using hi)]; simp
+    rw [hdrop, List.map_cons, List.foldl_cons, Int.zero_add, int_foldl_add_shift]
+    have hb := int32_bounds m[i]
+    have hcast := int32_toInt64_toInt m[i]
+    have hadd : (acc + m[i].toInt64).toInt = acc.toInt + m[i].toInt := by
+      rw [← hcast]
+      exact QuantitySeries.int64_add_toInt_of_bounds acc m[i].toInt64 (by omega) (by omega)
+    rw [sumTail_toInt m (i + 1) (acc + m[i].toInt64) (by rw [hadd]; omega) hsize, hadd]
+    omega
+  · rename_i hge
+    have hdrop : m.toList.drop i = [] := List.drop_eq_nil_of_le (by simpa using Nat.le_of_not_lt hge)
+    simp [hdrop]
+termination_by m.size - i
+
+private theorem sumLoop4_toInt (m : Array Int32) (i : Nat) (a0 a1 a2 a3 : Int64)
+    (h0 : -(i : Int) * 536870912 ≤ a0.toInt ∧ a0.toInt ≤ (i : Int) * 536870912)
+    (h1 : -(i : Int) * 536870912 ≤ a1.toInt ∧ a1.toInt ≤ (i : Int) * 536870912)
+    (h2 : -(i : Int) * 536870912 ≤ a2.toInt ∧ a2.toInt ≤ (i : Int) * 536870912)
+    (h3 : -(i : Int) * 536870912 ≤ a3.toInt ∧ a3.toInt ≤ (i : Int) * 536870912)
+    (hsize : m.size < 2147483648) (hi_le : i ≤ m.size) :
+    (sumLoop4 m i a0 a1 a2 a3).toInt =
+      a0.toInt + a1.toInt + a2.toInt + a3.toInt + ((m.toList.drop i).map Int32.toInt).foldl (· + ·) 0 := by
+  unfold sumLoop4
+  split
+  · rename_i hi
+    have hdrop0 : m.toList.drop i = m[i] :: m[i + 1] :: m[i + 2] :: m[i + 3] :: m.toList.drop (i + 4) := by
+      rw [List.drop_eq_getElem_cons (by simp; omega)]
+      rw [List.drop_eq_getElem_cons (by simp; omega)]
+      rw [List.drop_eq_getElem_cons (by simp; omega)]
+      rw [List.drop_eq_getElem_cons (by simp; omega)]
+      simp
+    rw [hdrop0, List.map_cons, List.map_cons, List.map_cons, List.map_cons,
+      List.foldl_cons, List.foldl_cons, List.foldl_cons, List.foldl_cons, Int.zero_add, int_foldl_add_shift]
+    have hb0 := int32_bounds m[i]
+    have hb1 := int32_bounds m[i + 1]
+    have hb2 := int32_bounds m[i + 2]
+    have hb3 := int32_bounds m[i + 3]
+    have hc0 := int32_toInt64_toInt m[i]
+    have hc1 := int32_toInt64_toInt m[i + 1]
+    have hc2 := int32_toInt64_toInt m[i + 2]
+    have hc3 := int32_toInt64_toInt m[i + 3]
+    have ha0 : (a0 + m[i].toInt64).toInt = a0.toInt + m[i].toInt := by
+      rw [← hc0]; exact QuantitySeries.int64_add_toInt_of_bounds a0 _ (by omega) (by omega)
+    have ha1 : (a1 + m[i + 1].toInt64).toInt = a1.toInt + m[i + 1].toInt := by
+      rw [← hc1]; exact QuantitySeries.int64_add_toInt_of_bounds a1 _ (by omega) (by omega)
+    have ha2 : (a2 + m[i + 2].toInt64).toInt = a2.toInt + m[i + 2].toInt := by
+      rw [← hc2]; exact QuantitySeries.int64_add_toInt_of_bounds a2 _ (by omega) (by omega)
+    have ha3 : (a3 + m[i + 3].toInt64).toInt = a3.toInt + m[i + 3].toInt := by
+      rw [← hc3]; exact QuantitySeries.int64_add_toInt_of_bounds a3 _ (by omega) (by omega)
+    rw [sumLoop4_toInt m (i + 4) _ _ _ _ (by rw [ha0]; omega) (by rw [ha1]; omega)
+      (by rw [ha2]; omega) (by rw [ha3]; omega) hsize (by omega), ha0, ha1, ha2, ha3]
+    omega
+  · have h01 : (a0 + a1).toInt = a0.toInt + a1.toInt :=
+      QuantitySeries.int64_add_toInt_of_bounds a0 a1 (by omega) (by omega)
+    have h23 : (a2 + a3).toInt = a2.toInt + a3.toInt :=
+      QuantitySeries.int64_add_toInt_of_bounds a2 a3 (by omega) (by omega)
+    have h0123 : ((a0 + a1) + (a2 + a3)).toInt = a0.toInt + a1.toInt + a2.toInt + a3.toInt := by
+      have := QuantitySeries.int64_add_toInt_of_bounds (a0 + a1) (a2 + a3) (by rw [h01, h23]; omega) (by rw [h01, h23]; omega)
+      rw [this, h01, h23]; omega
+    rw [sumTail_toInt m i ((a0 + a1) + (a2 + a3)) (by rw [h0123]; omega) hsize, h0123]
+termination_by m.size - i
+
+/-- 100% exact sum using 4-way unrolled bounds-proofed widening `Int32 → Int64` accumulation (zero overflow up to 2^31 elements). -/
+def sum (s : CompactSeries k κ) : Quantity k κ :=
+  if s.mantissas.size == 0 then (Quantity.make 0 s.unit).adopt
+  else
+    let total := sumLoop4 s.mantissas 0 0 0 0 0
+    (Quantity.make (Decimal.make total.toInt s.scale) s.unit).adopt
+
+/-- **Exactness theorem**: for any series with `< 2^31` elements, `CompactSeries.sum` agrees identically with summing every element's `Quantity.value`. -/
+theorem sum_value (s : CompactSeries k κ) (h : s.mantissas.size < 2147483648) :
+    s.sum.value = (s.toList.map Quantity.value).foldl (· + ·) 0 := by
+  unfold sum toList
+  have hmap : (s.mantissas.toList.map fun m => ((Quantity.make (Decimal.make m.toInt s.scale) s.unit).adopt : Quantity k κ)) =
+      (s.mantissas.toList.map Int32.toInt).map fun m => ((Quantity.make (Decimal.make m s.scale) s.unit).adopt : Quantity k κ) := by
+    rw [List.map_map]; rfl
+  rw [hmap, map_value_foldl_eq]
+  split
+  · rename_i h0
+    have hnil : s.mantissas.toList = [] := by
+      have : s.mantissas.size = 0 := by simpa using h0
+      exact Array.toList_eq_nil_iff.mpr (Array.eq_empty_of_size_eq_zero this)
+    simp [hnil, Quantity.value_adopt, Quantity.value_make]
+  · dsimp only
+    rw [sumLoop4_toInt s.mantissas 0 0 0 0 0 (by decide) (by decide) (by decide) (by decide) h (Nat.zero_le _)]
+    simp [Quantity.value_adopt, Quantity.value_make, Decimal.val_make]
 
 end CompactSeries
 
