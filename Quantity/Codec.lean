@@ -1514,6 +1514,15 @@ def decimalDigits (n : Notation) (a : Rat) (atLeast : Nat) : Option String := Id
   if atLeast > n.read.maximumLength then return none
   if a.den == 1 && atLeast == 0 then
     return some (grouped n (toString a.num.natAbs))
+  -- Fast path for common 1- or 2-decimal fractions (a.den | 100) with no grouping: zero Rat.mul/GCD!
+  if atLeast == 0 && n.group.isNone && n.decimal == '.' && a.den ≤ 100 then
+    if 10 % a.den == 0 then
+      let m := a.num.natAbs * (10 / a.den)
+      return some s!"{m / 10}.{m % 10}"
+    if 100 % a.den == 0 then
+      let m := a.num.natAbs * (100 / a.den)
+      let f := m % 100
+      return some (if f < 10 then s!"{m / 100}.0{f}" else s!"{m / 100}.{f}")
   let mut places := 0
   let mut x := a
   while x.den != 1 do
