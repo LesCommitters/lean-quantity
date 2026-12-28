@@ -117,7 +117,7 @@ theorem childKind_flows (t : Tree) (parent : Dimension) (c : String) (hv : valid
   apply Dimension.ext'; intro x
   simp only [Dimension.exp_mul, Dimension.exp_drop, List.contains_cons, List.contains_nil, Bool.or_false]
   by_cases h : x = c
-  · subst h; simp [Dimension.exp, Dimension.base, Dimension.ofCanon, expOf]
+  · subst h; simp [Dimension.exp]
   · have : (Dimension.base c hv).exp x = 0 := by simp [Dimension.exp, Dimension.base, Dimension.ofCanon, expOf, Ne.symm h]
     simp [beq_iff_eq, h, this]
 

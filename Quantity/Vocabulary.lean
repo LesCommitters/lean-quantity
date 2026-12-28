@@ -257,7 +257,7 @@ theorem mergeJargon_lookup {t b c : Jargon} (h : mergeJargon t b = .ok c) (s : S
     · rename_i hl
       rw [ih h, List.lookup_append, Option.or_assoc]
       by_cases hs : s = s0
-      · subst hs; simp [hl, List.lookup_cons]
+      · subst hs; simp [hl]
       · have : (s == s0) = false := by simp [hs]
         simp [this, List.lookup_cons]
 

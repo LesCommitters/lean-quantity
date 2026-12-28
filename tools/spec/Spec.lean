@@ -966,7 +966,7 @@ partial def operate (env : Env) (c : Json) : Run Json := do
       | x :: zs => some (valueJson (x.sumAll zs))
       | [] => none
     pure (if totals.all (· == totals.headD .null) then totals.headD .null else "order-dependent")
-  | "encode", [x] => do
+  | "encode", [_x] => do
     let codec ← coderFor env c
     -- a codec states how it writes (D79), or the case does
     let name := (str? c "codec").getD ""

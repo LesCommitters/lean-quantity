@@ -273,11 +273,11 @@ theorem clamp_between {x lo hi r : Quantity k κ} (h : clamp x lo hi = .ok r) : 
     simp only [lt_def, Rat.not_lt] at h0
     rw [le_def, le_def]
     by_cases h1 : x < lo
-    · simp only [h1, if_true]; simp only [lt_def] at h1; constructor <;> first | exact Rat.le_refl | grind
-    · simp only [h1, if_false]; simp only [lt_def, Rat.not_lt] at h1
+    · simp only [h1, ite_true]; simp only [lt_def] at h1; constructor <;> first | exact Rat.le_refl | grind
+    · simp only [h1, ite_false]; simp only [lt_def, Rat.not_lt] at h1
       by_cases h2 : hi < x
-      · simp only [h2, if_true]; simp only [lt_def] at h2; constructor <;> first | exact Rat.le_refl | grind
-      · simp only [h2, if_false]; simp only [lt_def, Rat.not_lt] at h2; constructor <;> grind
+      · simp only [h2, ite_true]; simp only [lt_def] at h2; constructor <;> first | exact Rat.le_refl | grind
+      · simp only [h2, ite_false]; simp only [lt_def, Rat.not_lt] at h2; constructor <;> grind
 
 /-! ## Conversion -/
 
@@ -478,14 +478,14 @@ instance : Sub (Quantity k κ) := ⟨sub⟩
 @[simp] theorem value_add (x y : Quantity k κ) : (x + y).value = x.value + y.value := by
   show (add x y).value = _
   unfold add; split
-  · rename_i h; simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, forget_unit, forget_amount, qunit, Decimal.val_add, h]; grind
+  · rename_i h; simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, h]; grind
   · exact value_ofValue ..
 @[simp] theorem value_neg (x : Quantity k κ) : (-x).value = -x.value := by
   show (-x.amount).val * x.unit.factor = -(x.amount.val * x.unit.factor); simp; grind
 @[simp] theorem value_sub (x y : Quantity k κ) : (x - y).value = x.value - y.value := by
   show (sub x y).value = _
   unfold sub; split
-  · rename_i h; simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, forget_unit, forget_amount, qunit, Decimal.val_sub, h]; grind
+  · rename_i h; simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_sub, h]; grind
   · exact value_ofValue ..
 
 /-- **The sum's laws**, up to equivalence (units may differ): commutative, associative, with zero and opposites. -/
@@ -526,7 +526,7 @@ def mul (x : Quantity a κ₁) (y : Quantity b κ₂) : Quantity (a.mul b) :=
   make (x.amount * y.amount) ⟨x.unit.mul y.unit, by simp [QUnit'.mul, x.dimension_eq, y.dimension_eq]⟩
 
 @[simp] theorem value_mul (x : Quantity a κ₁) (y : Quantity b κ₂) : (mul x y).value = x.value * y.value := by
-  simp only [mul, make_unit, make_amount, adopt_unit, adopt_amount, forget_unit, forget_amount, qunit, value, QUnit'.mul, Decimal.val_mul]; grind
+  simp only [mul, make_unit, make_amount, value, QUnit'.mul, Decimal.val_mul]; grind
 
 /-- **Exact quotient**: dimensions divide, units divide, and the quotient of the amounts is split by `split` into a decimal
 amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km/h`, `1 km ÷ 3 min` is `1 km/min×1/3`
@@ -552,7 +552,7 @@ theorem divide_value {x : Quantity a κ₁} {y : Quantity b κ₂} {r} (h : divi
     simp only [Except.ok.injEq] at h; subst h
     have hs := split_val (x.amount.val / y.amount.val)
     have := Rat.ne_of_gt y.unit.pos
-    simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, forget_unit, forget_amount, qunit, QUnit'.times, QUnit'.div, QUnit'.mul, QUnit'.inv]
+    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div, QUnit'.mul, QUnit'.inv]
     generalize split (x.amount.val / y.amount.val) = p at *
     obtain ⟨d, f⟩ := p
     simp only at hs ⊢

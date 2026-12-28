@@ -40,7 +40,7 @@ theorem isDecimal_div_self (u : QUnit k) : IsDecimal (u.1.factor / u.1.factor) :
   rw [rat_div_self (Rat.ne_of_gt u.1.pos)]; exact isDecimal_one
 
 theorem ite_prop {P : Rat → Prop} {c : Prop} [Decidable c] {a b : Rat} (ha : P a) (hb : P b) :
-    P (if c then a else b) := if hc : c then by rw [if_pos hc]; exact ha else by rw [if_neg hc]; exact hb
+    P (if c then a else b) := if hc : c then by rw [ite_eq_left hc]; exact ha else by rw [ite_eq_right hc]; exact hb
 
 /-- A unit every listed quantity has a decimal amount in: the first's unit, widened by `common` as needed. -/
 def commonAllUnit (u : QUnit k) : List (Quantity k κ) → QUnit k
@@ -320,7 +320,7 @@ theorem sum_indicator (l : List Nat) (p : Nat → Prop) [DecidablePred p] :
     (l.map fun i => if p i then 1 else 0).sum = (l.filter fun i => decide (p i)).length := by
   induction l with
   | nil => rfl
-  | cons a l ih => by_cases h : p a <;> simp [List.filter_cons, h, ih] <;> omega
+  | cons a l ih => by_cases h : p a <;> simp [h, ih] <;> omega
 
 theorem filter_mem_length {n : Nat} {c : List Nat} (hc : c.Nodup) (hsub : ∀ i ∈ c, i < n) :
     ((List.range n).filter fun i => decide (i ∈ c)).length = c.length := by
@@ -423,9 +423,9 @@ theorem largestRemainder_within (size : Nat) (ws : List Nat) (i : Nat) (h : i < 
 `outOfDomain` unless the quantum is positive and divides the quantity, and when the ratios sum to zero (all-zero
 weights, or none, are an invalid parameter; a zero divisor is a quantity). -/
 def allocate (x : Quantity k κ) (ratios : List Nat) (quantum : Quantity k κ) : Outcome (List (Quantity k κ)) :=
-  if hq : quantum.value ≤ 0 then .error .outOfDomain else
+  if quantum.value ≤ 0 then .error .outOfDomain else
   let t := x.value / quantum.value
-  if ht : t.den ≠ 1 then .error .outOfDomain else
+  if t.den ≠ 1 then .error .outOfDomain else
   if ratios.sum = 0 then .error .outOfDomain else
   let c := common x.qunit quantum.qunit
   let shares := largestRemainder t.num.natAbs ratios
