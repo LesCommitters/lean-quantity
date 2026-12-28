@@ -1142,14 +1142,64 @@ theorem fastPow10Nat_eq (frac : Nat) (h : frac < fastPow10Nat.size) : fastPow10N
   | 15, _ => rfl | 16, _ => rfl | 17, _ => rfl | 18, _ => rfl
   | _ + 19, h => exact absurd h (by simp [fastPow10Nat])
 
-/-- Fast `Decimal` construction from `(signedM, frac)` with `frac ≤ 18`, avoiding `Rat.zpow`. -/
+private theorem coprime_ten_of_mod (m : Nat) (h2 : m % 2 ≠ 0) (h5 : m % 5 ≠ 0) : Nat.Coprime m 10 := by
+  unfold Nat.Coprime
+  rw [Nat.gcd_comm, Nat.gcd_rec]
+  have hlt : m % 10 < 10 := Nat.mod_lt m (by decide)
+  have h2' : (m % 10) % 2 ≠ 0 := by omega
+  have h5' : (m % 10) % 5 ≠ 0 := by omega
+  generalize m % 10 = r at hlt h2' h5'
+  match r, hlt, h2', h5' with
+  | 1, _, _, _ | 3, _, _, _ | 7, _, _, _ | 9, _, _, _ => rfl
+  | 0, _, h2', _ | 2, _, h2', _ | 4, _, h2', _ | 6, _, h2', _ | 8, _, h2', _ => exact absurd rfl h2'
+  | 5, _, _, h5' => exact absurd rfl h5'
+
+private theorem pow10_ne_zero (frac : Nat) : 10 ^ frac ≠ 0 := by
+  induction frac with
+  | zero => decide
+  | succ n ih => rw [Nat.pow_succ]; omega
+
+/-- Fast `Decimal` construction from `(signedM, frac)` with `frac ≤ 18`, avoiding `Rat.zpow` and skipping `Nat.gcd`
+completely whenever `signedM` is coprime to 10 (ends in 1, 3, 7, 9). -/
 def fastDecimal (signedM : Int) (frac : Nat) : Decimal :=
   if frac == 0 then Decimal.ofInt signedM
   else if h : frac < fastPow10Nat.size then
-    ⟨Rat.divInt signedM (fastPow10Nat[frac] : Int), by
-      refine ⟨signedM, frac, ?_⟩
-      rw [Rat.divInt_eq_div, fastPow10Nat_eq frac h]; push_cast; rfl⟩
+    let d := fastPow10Nat[frac]
+    have hd : d = 10 ^ frac := fastPow10Nat_eq frac h
+    if h2 : signedM.natAbs % 2 != 0 then
+      if h5 : signedM.natAbs % 5 != 0 then
+        let r : Rat := {
+          num := signedM
+          den := d
+          den_nz := by rw [hd]; exact pow10_ne_zero frac
+          reduced := by
+            rw [hd]
+            exact (coprime_ten_of_mod signedM.natAbs (by simpa using h2) (by simpa using h5)).pow_right frac
+        }
+        ⟨r, ⟨signedM, frac, by
+          rw [rat_eq_num_div_den r]
+          dsimp only [r]
+          rw [hd]; push_cast; rfl⟩⟩
+      else
+        ⟨Rat.divInt signedM (d : Int), by
+          refine ⟨signedM, frac, ?_⟩
+          rw [Rat.divInt_eq_div, hd]; push_cast; rfl⟩
+    else
+      ⟨Rat.divInt signedM (d : Int), by
+        refine ⟨signedM, frac, ?_⟩
+        rw [Rat.divInt_eq_div, hd]; push_cast; rfl⟩
   else Decimal.make signedM (-(frac : Int))
+
+/-- Tail-recursive ASCII digit scanner: compiles to an unboxed loop with zero state-monad tuple boxing. -/
+def scanDigitsLoop (t : String) (len : Nat) (i : Nat) (mant : Nat) : Nat × Nat :=
+  if h : i < len then
+    if hlt : i < t.utf8ByteSize then
+      let ch := t.getUTF8Byte ⟨i⟩ hlt
+      if ch < 48 || ch > 57 then (i, mant)
+      else scanDigitsLoop t len (i + 1) (mant * 10 + (ch - 48).toNat)
+    else (i, mant)
+  else (i, mant)
+termination_by len - i
 
 /-- Pack 1..8 UTF-8 bytes of `t[start..len]` into a zero-padded `UInt64` key (zero allocation). -/
 @[inline] def packShortSym (t : String) (start len : Nat) (_h : len ≤ t.utf8ByteSize) : UInt64 := Id.run do
@@ -1208,13 +1258,9 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
   let fch : UInt8 ← if h0 : i < len then pure (t.getUTF8Byte ⟨i⟩ h0) else return none
   if fch < 48 || fch > 57 then return none
   let intStart := i
-  let mut mant : Nat := (fch - 48).toNat
-  i := i + 1
-  while h : i < len do
-    let ch := t.getUTF8Byte ⟨i⟩ h
-    if ch < 48 || ch > 57 then break
-    mant := mant * 10 + (ch - 48).toNat
-    i := i + 1
+  let (i1, mant1) := scanDigitsLoop t len (i + 1) (fch - 48).toNat
+  i := i1
+  let mut mant := mant1
   let intDigits := i - intStart
   if intDigits > 18 then return none
   if !n.read.leadingZeros && intDigits > 1 && fch == 48 then return none
@@ -1223,11 +1269,9 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
     if t.getUTF8Byte ⟨i⟩ hdec == decB then
       i := i + 1
       let fracStart := i
-      while h : i < len do
-        let ch := t.getUTF8Byte ⟨i⟩ h
-        if ch < 48 || ch > 57 then break
-        mant := mant * 10 + (ch - 48).toNat
-        i := i + 1
+      let (i2, mant2) := scanDigitsLoop t len i mant
+      i := i2
+      mant := mant2
       frac := i - fracStart
       if frac == 0 || intDigits + frac > 18 then return none
   let signedM : Int := if neg then -(mant : Int) else (mant : Int)
