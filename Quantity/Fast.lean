@@ -206,6 +206,152 @@ theorem val_mulUnboxed (x y : FastQuantity)
     (x.e.toInt + x.p10.toInt) + (y.e.toInt + y.p10.toInt) by omega, ten_zpow_add]
   push_cast; grind
 
+/-- Register-unboxed exact non-decimal integer-factor conversion (`h → s` with `factor = 3600`, `min → s` with `60`, etc.). -/
+@[inline] def convertSmallInt? (x : FastQuantity) (factor : Int64) (targetP10 : Int8 := 0) : Option FastQuantity :=
+  if smallNegMulLim64 ≤ x.m && x.m ≤ smallMulLim64 &&
+     smallNegMulLim64 ≤ factor && factor ≤ smallMulLim64 &&
+     smallNegELim32 ≤ x.e && x.e ≤ smallELim32 then
+    some ⟨x.m * factor, x.e + (x.p10.toInt32 - targetP10.toInt32), targetP10⟩
+  else none
+
+/-- Exact value preservation of `convertSmallInt?`: result value equals `x.val * factor`. -/
+theorem val_convertSmallInt? {x r : FastQuantity} {factor : Int64} {targetP10 : Int8}
+    (hp1 : -18 ≤ x.p10.toInt ∧ x.p10.toInt ≤ 18)
+    (hp2 : -18 ≤ targetP10.toInt ∧ targetP10.toInt ≤ 18)
+    (h : x.convertSmallInt? factor targetP10 = some r) :
+    r.val = x.val * (factor.toInt : Rat) := by
+  unfold convertSmallInt? at h
+  split at h
+  · rename_i hcond
+    simp only [Option.some.injEq] at h; subst h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+    obtain ⟨⟨⟨⟨⟨hxm1, hxm2⟩, hf1⟩, hf2⟩, hxe1⟩, hxe2⟩ := hcond
+    have hprod := Decimal.mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hxm1, Int64.le_iff_toInt_le.mp hxm2⟩
+                                        ⟨Int64.le_iff_toInt_le.mp hf1, Int64.le_iff_toInt_le.mp hf2⟩
+    have hm : (x.m * factor).toInt = x.m.toInt * factor.toInt := by
+      rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+    have hsh : (x.p10.toInt32 - targetP10.toInt32).toInt = x.p10.toInt - targetP10.toInt := by
+      rw [Int32.toInt_sub, Int8.toInt_toInt32, Int8.toInt_toInt32]; exact bmod32_eq (by omega) (by omega)
+    have hxe1' : -(1000000000 : Int) ≤ x.e.toInt := Int32.le_iff_toInt_le.mp hxe1
+    have hxe2' : x.e.toInt ≤ 1000000000 := Int32.le_iff_toInt_le.mp hxe2
+    have hne : (x.e + (x.p10.toInt32 - targetP10.toInt32)).toInt = x.e.toInt + (x.p10.toInt - targetP10.toInt) := by
+      rw [Int32.toInt_add, hsh]; exact bmod32_eq (by omega) (by omega)
+    simp only [val, hm, hne]
+    rw [show x.e.toInt + (x.p10.toInt - targetP10.toInt) + targetP10.toInt = x.e.toInt + x.p10.toInt by omega]
+    push_cast; grind
+  · simp at h
+
+def pushUInt64Fast (buf : ByteArray) (n : UInt64) : ByteArray :=
+  if n < 10 then buf.push (n.toUInt8 + 48)
+  else if n < 100 then
+    let buf := buf.push ((n / 10).toUInt8 + 48)
+    buf.push ((n % 10).toUInt8 + 48)
+  else if n < 1000 then
+    let buf := buf.push ((n / 100).toUInt8 + 48)
+    let r := n % 100
+    let buf := buf.push ((r / 10).toUInt8 + 48)
+    buf.push ((r % 10).toUInt8 + 48)
+  else if n < 10000 then
+    let buf := buf.push ((n / 1000).toUInt8 + 48)
+    let r1 := n % 1000
+    let buf := buf.push ((r1 / 100).toUInt8 + 48)
+    let r2 := r1 % 100
+    let buf := buf.push ((r2 / 10).toUInt8 + 48)
+    buf.push ((r2 % 10).toUInt8 + 48)
+  else
+    let rec go (b : ByteArray) (v : UInt64) (fuel : Nat) : ByteArray :=
+      match fuel with
+      | 0 => b
+      | fuel + 1 =>
+        if v < 10 then b.push (v.toUInt8 + 48)
+        else go b (v / 10) fuel |>.push ((v % 10).toUInt8 + 48)
+    go buf n 20
+
+def pushSymFast (buf : ByteArray) (sym : @& String) (i : Nat) : ByteArray :=
+  if h : i < sym.utf8ByteSize then pushSymFast (buf.push (sym.getUTF8Byte ⟨i⟩ h)) sym (i + 1)
+  else buf
+termination_by sym.utf8ByteSize - i
+
+/-- Fast zero-`Rat`, zero-`Decimal`, zero-`Except` ASCII encoder for `FastQuantity` in its own unit (`sym`). -/
+def encode (x : FastQuantity) (sym : @& String) : String :=
+  let neg := x.m < Decimal.i64Zero
+  let am : UInt64 := if neg then (-x.m).toUInt64 else x.m.toUInt64
+  let buf := ByteArray.emptyWithCapacity (28 + sym.utf8ByteSize)
+  let buf := if neg && am != 0 then buf.push 45 else buf
+  let buf :=
+    if am == 0 || x.e == Decimal.i32Zero then
+      pushUInt64Fast buf am
+    else if x.e == (-1 : Int32) then
+      let f := am % 10
+      let b := pushUInt64Fast buf (am / 10)
+      if f == 0 then b else b.push 46 |>.push (f.toUInt8 + 48)
+    else if x.e == (-2 : Int32) then
+      let f := am % 100
+      let b := pushUInt64Fast buf (am / 100)
+      if f == 0 then b
+      else if f % 10 == 0 then b.push 46 |>.push ((f / 10).toUInt8 + 48)
+      else b.push 46 |>.push ((f / 10).toUInt8 + 48) |>.push ((f % 10).toUInt8 + 48)
+    else
+      let b := pushUInt64Fast buf am
+      let b := b.push 101 -- 'e'
+      let eNeg := x.e < Decimal.i32Zero
+      let b := if eNeg then b.push 45 else b
+      let ae : UInt64 := (if eNeg then (-x.e).toInt else x.e.toInt).toNat.toUInt64
+      pushUInt64Fast b ae
+  let buf := if sym.utf8ByteSize == 0 then buf else pushSymFast (buf.push 32) sym 0
+  String.fromUTF8! buf
+
+def decodeFracLoop (t : @& String) (p10 : Int8) (neg : Bool) (intDigits : Nat) (fracStart : Nat)
+    (i : Nat) (mant : UInt64) : Option FastQuantity :=
+  if h : i < t.utf8ByteSize then
+    let ch := t.getUTF8Byte ⟨i⟩ h
+    if ch - 48 < 10 then
+      decodeFracLoop t p10 neg intDigits fracStart (i + 1) (mant * 10 + (ch - 48).toUInt64)
+    else if ch == 32 then
+      let fc := i - fracStart
+      if fc == 0 || intDigits + fc > 18 then none
+      else some ⟨if neg then -mant.toInt64 else mant.toInt64, -(fc.toInt32), p10⟩
+    else none
+  else
+    let fc := i - fracStart
+    if fc == 0 || intDigits + fc > 18 then none
+    else some ⟨if neg then -mant.toInt64 else mant.toInt64, -(fc.toInt32), p10⟩
+termination_by t.utf8ByteSize - i
+
+def decodeIntLoop (t : @& String) (p10 : Int8) (neg : Bool) (i0 : Nat)
+    (i : Nat) (mant : UInt64) : Option FastQuantity :=
+  if h : i < t.utf8ByteSize then
+    let ch := t.getUTF8Byte ⟨i⟩ h
+    if ch - 48 < 10 then
+      decodeIntLoop t p10 neg i0 (i + 1) (mant * 10 + (ch - 48).toUInt64)
+    else
+      let intDigits := i - i0
+      if intDigits > 18 then none
+      else if ch == 46 then
+        decodeFracLoop t p10 neg intDigits (i + 1) (i + 1) mant
+      else if ch == 32 then
+        some ⟨if neg then -mant.toInt64 else mant.toInt64, Decimal.i32Zero, p10⟩
+      else none
+  else
+    let intDigits := i - i0
+    if intDigits > 18 then none
+    else some ⟨if neg then -mant.toInt64 else mant.toInt64, Decimal.i32Zero, p10⟩
+termination_by t.utf8ByteSize - i
+
+/-- Single-pass zero-`Rat`, zero-`Decimal`, zero-`Except` ASCII decoder into `FastQuantity` (caller supplies `p10`). -/
+def decode? (text : @& String) (p10 : Int8 := 0) : Option FastQuantity :=
+  if h0 : 0 < text.utf8ByteSize then
+    let b0 := text.getUTF8Byte ⟨0⟩ h0
+    let neg := b0 == 45
+    let i0 : Nat := if b0 == 45 || b0 == 43 then 1 else 0
+    if hi : i0 < text.utf8ByteSize then
+      let fch := text.getUTF8Byte ⟨i0⟩ hi
+      if fch - 48 < 10 then
+        decodeIntLoop text p10 neg i0 (i0 + 1) (fch - 48).toUInt64
+      else none
+    else none
+  else none
+
 end FastQuantity
 
 end Quantity

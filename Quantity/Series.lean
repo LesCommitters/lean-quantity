@@ -317,6 +317,59 @@ theorem sum_value (s : CompactSeries k κ) (h : s.mantissas.size < 2147483648) :
     rw [sumLoop4_toInt s.mantissas 0 0 0 0 0 (by decide) (by decide) (by decide) (by decide) h (Nat.zero_le _)]
     simp [Quantity.value_adopt, Quantity.value_make, Decimal.val_make]
 
+/-- Columnar exact scaling of all `Int32` mantissas by `k : Int32` into `QuantitySeries` (`Int64`, zero overflow). -/
+def scaleInt32 (s : CompactSeries k κ) (factor : Int32) : QuantitySeries k κ :=
+  let fk := factor.toInt64
+  ⟨s.unit, s.scale, s.mantissas.map fun m => m.toInt64 * fk⟩
+
+private theorem int32_mul_bounds {a b : Int}
+    (ha : -2147483648 ≤ a ∧ a ≤ 2147483647) (hb : -2147483648 ≤ b ∧ b ≤ 2147483647) :
+    -9223372036854775808 ≤ a * b ∧ a * b ≤ 9223372036854775807 := by
+  have h1 : a.natAbs ≤ 2147483648 := by omega
+  have h2 : b.natAbs ≤ 2147483648 := by omega
+  have h3 : (a * b).natAbs ≤ 4611686018427387904 := by
+    rw [Int.natAbs_mul]; exact Nat.le_trans (Nat.mul_le_mul h1 h2) (by decide)
+  omega
+
+/-- **Exactness theorem**: every element of `scaleInt32` has exact value `m * factor` (zero overflow for all `Int32 × Int32`). -/
+theorem scaleInt32_getElem (s : CompactSeries k κ) (factor : Int32) (i : Nat) (hi : i < s.mantissas.size) :
+    ((s.scaleInt32 factor).mantissas[i]'(by simp [scaleInt32, hi])).toInt =
+      s.mantissas[i].toInt * factor.toInt := by
+  simp only [scaleInt32, Array.getElem_map]
+  have hm := int32_bounds s.mantissas[i]
+  have hf := int32_bounds factor
+  have hmc := int32_toInt64_toInt s.mantissas[i]
+  have hfc := int32_toInt64_toInt factor
+  have hb := int32_mul_bounds hm hf
+  rw [Int64.toInt_mul, hmc, hfc]
+  exact Int.bmod_eq_of_le (by omega) (by omega)
+
+/-- Columnar exact elementwise addition of two same-unit, same-scale `CompactSeries` into `QuantitySeries` (`Int64`, zero overflow). -/
+def addSame? (a b : CompactSeries k κ) : Option (QuantitySeries k κ) :=
+  if h : a.unit = b.unit ∧ a.scale = b.scale ∧ a.mantissas.size = b.mantissas.size then
+    let out := Array.ofFn (n := a.mantissas.size) fun ⟨i, hi⟩ =>
+      a.mantissas[i].toInt64 + (b.mantissas[i]'(by omega)).toInt64
+    some ⟨a.unit, a.scale, out⟩
+  else none
+
+/-- **Exactness theorem**: every element of `addSame?` is exact `a[i] + b[i]` (zero overflow for all `Int32 + Int32`). -/
+theorem addSame?_getElem {a b : CompactSeries k κ} {r : QuantitySeries k κ} (h : a.addSame? b = some r)
+    (i : Nat) (hi : i < a.mantissas.size) :
+    ∃ (hr : i < r.mantissas.size) (hb : i < b.mantissas.size),
+      r.mantissas[i].toInt = a.mantissas[i].toInt + b.mantissas[i].toInt := by
+  unfold addSame? at h
+  split at h
+  · rename_i hcond
+    simp only [Option.some.injEq] at h; subst h
+    refine ⟨by simp [hi], by omega, ?_⟩
+    simp only [Array.getElem_ofFn]
+    have ha := int32_bounds a.mantissas[i]
+    have hb := int32_bounds (b.mantissas[i]'(by omega))
+    have hac := int32_toInt64_toInt a.mantissas[i]
+    have hbc := int32_toInt64_toInt (b.mantissas[i]'(by omega))
+    rw [QuantitySeries.int64_add_toInt_of_bounds _ _ (by rw [hac, hbc]; omega) (by rw [hac, hbc]; omega), hac, hbc]
+  · simp at h
+
 end CompactSeries
 
 end Quantity
