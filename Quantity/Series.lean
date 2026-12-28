@@ -99,25 +99,25 @@ def pushMantissa (s : CompactSeries k κ) (m : Int32) : CompactSeries k κ :=
 def get? (s : CompactSeries k κ) (i : Nat) : Option (Quantity k κ) :=
   s.mantissas[i]?.map fun m => (Quantity.make (Decimal.make m.toInt s.scale) s.unit).adopt
 
-/-- 100% exact sum using 4-way unrolled widening `Int32 → Int64` accumulation (zero overflow up to 4.29B elements). -/
+/-- 100% exact sum using 4-way unrolled bounds-proofed widening `Int32 → Int64` accumulation (zero overflow up to 4.29B elements). -/
 def sum (s : CompactSeries k κ) : Quantity k κ := Id.run do
-  let n := s.mantissas.size
+  let m := s.mantissas
+  let n := m.size
   if n == 0 then return (Quantity.make 0 s.unit).adopt
   let mut a0 : Int64 := 0
   let mut a1 : Int64 := 0
   let mut a2 : Int64 := 0
   let mut a3 : Int64 := 0
   let mut i : Nat := 0
-  let limit := n - (n % 4)
-  while i < limit do
-    a0 := a0 + s.mantissas[i]!.toInt64
-    a1 := a1 + s.mantissas[i + 1]!.toInt64
-    a2 := a2 + s.mantissas[i + 2]!.toInt64
-    a3 := a3 + s.mantissas[i + 3]!.toInt64
+  while h : i + 3 < n do
+    a0 := a0 + m[i].toInt64
+    a1 := a1 + m[i + 1].toInt64
+    a2 := a2 + m[i + 2].toInt64
+    a3 := a3 + m[i + 3].toInt64
     i := i + 4
   let mut total : Int64 := (a0 + a1) + (a2 + a3)
-  while i < n do
-    total := total + s.mantissas[i]!.toInt64
+  while h : i < n do
+    total := total + m[i].toInt64
     i := i + 1
   (Quantity.make (Decimal.make total.toInt s.scale) s.unit).adopt
 
