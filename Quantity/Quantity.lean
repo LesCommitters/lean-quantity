@@ -286,19 +286,19 @@ def compareValue (x y : Quantity k κ) : Ordering :=
     x.amount.cmp y.amount
   else if y.unit.factor = 1 && x.unit.factor.den = 1 then
     let f := x.unit.factor.num
-    let xInY := if f = 1000 then x.amount.scalePow10 3
-      else if f = 100 then x.amount.scalePow10 2
-      else if f = 10 then x.amount.scalePow10 1
-      else if f = 1000000 then x.amount.scalePow10 6
-      else x.amount * Decimal.ofInt f
+    let xInY := if f = 1000 then x.amount.scalePow10Small 3
+      else if f = 100 then x.amount.scalePow10Small 2
+      else if f = 10 then x.amount.scalePow10Small 1
+      else if f = 1000000 then x.amount.scalePow10Small 6
+      else x.amount.mulSmallInt f
     xInY.cmp y.amount
   else if x.unit.factor = 1 && y.unit.factor.den = 1 then
     let f := y.unit.factor.num
-    let yInX := if f = 1000 then y.amount.scalePow10 3
-      else if f = 100 then y.amount.scalePow10 2
-      else if f = 10 then y.amount.scalePow10 1
-      else if f = 1000000 then y.amount.scalePow10 6
-      else y.amount * Decimal.ofInt f
+    let yInX := if f = 1000 then y.amount.scalePow10Small 3
+      else if f = 100 then y.amount.scalePow10Small 2
+      else if f = 10 then y.amount.scalePow10Small 1
+      else if f = 1000000 then y.amount.scalePow10Small 6
+      else y.amount.mulSmallInt f
     x.amount.cmp yInX
   else
     let xv := x.value
@@ -356,11 +356,11 @@ def convert (q : Quantity k κ) (u : QUnit k) : Outcome (Quantity k κ) :=
   else if u.1.factor = 1 then
     if q.unit.factor.den = 1 then
       let f := q.unit.factor.num
-      let amt := if f = 1000 then q.amount.scalePow10 3
-        else if f = 100 then q.amount.scalePow10 2
-        else if f = 10 then q.amount.scalePow10 1
-        else if f = 1000000 then q.amount.scalePow10 6
-        else q.amount * Decimal.ofInt f
+      let amt := if f = 1000 then q.amount.scalePow10Small 3
+        else if f = 100 then q.amount.scalePow10Small 2
+        else if f = 10 then q.amount.scalePow10Small 1
+        else if f = 1000000 then q.amount.scalePow10Small 6
+        else q.amount.mulSmallInt f
       .ok (make amt u).adopt
     else
       let r := q.value
@@ -384,14 +384,14 @@ theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok
         refine ⟨?_, by simp⟩
         simp only [value, adopt_amount, adopt_unit, make_amount, make_unit, h1, Rat.mul_one]
         split
-        · rename_i h1000; rw [Decimal.val_scalePow10, hf, h1000]; rfl
+        · rename_i h1000; rw [Decimal.val_scalePow10Small, hf, h1000]; rfl
         · split
-          · rename_i h100; rw [Decimal.val_scalePow10, hf, h100]; rfl
+          · rename_i h100; rw [Decimal.val_scalePow10Small, hf, h100]; rfl
           · split
-            · rename_i h10; rw [Decimal.val_scalePow10, hf, h10]; rfl
+            · rename_i h10; rw [Decimal.val_scalePow10Small, hf, h10]; rfl
             · split
-              · rename_i h1e6; rw [Decimal.val_scalePow10, hf, h1e6]; rfl
-              · rw [Decimal.val_mul, Decimal.val_ofInt, ← hf]
+              · rename_i h1e6; rw [Decimal.val_scalePow10Small, hf, h1e6]; rfl
+              · rw [Decimal.val_mulSmallInt, ← hf]
       · dsimp only at h; split at h
         · simp only [Except.ok.injEq] at h; subst h; exact ⟨by simp [value, h1], by simp⟩
         · simp at h
@@ -546,20 +546,20 @@ theorem isDecimal_neg_in {x f : Rat} (hx : IsDecimal (x / f)) : IsDecimal (-x / 
 def add (x y : Quantity k κ) : Quantity k κ :=
   if x.unit.factor = y.unit.factor then (make (x.amount + y.amount) x.qunit).adopt
   else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 1000 then
-    (make (x.amount + y.amount.scalePow10 (-3)) x.qunit).adopt
+    (make (x.amount + y.amount.scalePow10Small (-3)) x.qunit).adopt
   else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 100 then
-    (make (x.amount + y.amount.scalePow10 (-2)) x.qunit).adopt
+    (make (x.amount + y.amount.scalePow10Small (-2)) x.qunit).adopt
   else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 10 then
-    (make (x.amount + y.amount.scalePow10 (-1)) x.qunit).adopt
+    (make (x.amount + y.amount.scalePow10Small (-1)) x.qunit).adopt
   else if y.unit.factor = 1 && x.unit.factor.den = 1 && x.unit.factor.num = 1000000 then
-    (make (x.amount + y.amount.scalePow10 (-6)) x.qunit).adopt
+    (make (x.amount + y.amount.scalePow10Small (-6)) x.qunit).adopt
   else if x.unit.factor = 1 && y.unit.factor.den = 1 then
     let f := y.unit.factor.num
-    let yInX := if f = 1000 then y.amount.scalePow10 3
-      else if f = 100 then y.amount.scalePow10 2
-      else if f = 10 then y.amount.scalePow10 1
-      else if f = 1000000 then y.amount.scalePow10 6
-      else y.amount * Decimal.ofInt f
+    let yInX := if f = 1000 then y.amount.scalePow10Small 3
+      else if f = 100 then y.amount.scalePow10Small 2
+      else if f = 10 then y.amount.scalePow10Small 1
+      else if f = 1000000 then y.amount.scalePow10Small 6
+      else y.amount.mulSmallInt f
     (make (x.amount + yInX) x.qunit).adopt
   else
     (ofValue (common x.qunit y.qunit).1 (x.value + y.value) (isDecimal_add_in (common_in x y).1 (common_in x y).2))
@@ -585,9 +585,9 @@ instance : Sub (Quantity k κ) := ⟨sub⟩
       obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
       have hxf : x.unit.factor = 1000 := by
         have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-      simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
-      have h10 : (10 : Rat) ^ (-3 : Int) * 1000 = 1 := by
-        rw [show (-3 : Int) = -((3 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+      simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
+      have h10 : (10 : Rat) ^ (-3 : Int32).toInt * 1000 = 1 := by
+        rw [show (-3 : Int32).toInt = -((3 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
       grind
     · split
       · rename_i h
@@ -595,9 +595,9 @@ instance : Sub (Quantity k κ) := ⟨sub⟩
         obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
         have hxf : x.unit.factor = 100 := by
           have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-        simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
-        have h10 : (10 : Rat) ^ (-2 : Int) * 100 = 1 := by
-          rw [show (-2 : Int) = -((2 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+        simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
+        have h10 : (10 : Rat) ^ (-2 : Int32).toInt * 100 = 1 := by
+          rw [show (-2 : Int32).toInt = -((2 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
         grind
       · split
         · rename_i h
@@ -605,9 +605,9 @@ instance : Sub (Quantity k κ) := ⟨sub⟩
           obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
           have hxf : x.unit.factor = 10 := by
             have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-          simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
-          have h10 : (10 : Rat) ^ (-1 : Int) * 10 = 1 := by
-            rw [show (-1 : Int) = -((1 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+          simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
+          have h10 : (10 : Rat) ^ (-1 : Int32).toInt * 10 = 1 := by
+            rw [show (-1 : Int32).toInt = -((1 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
           grind
         · split
           · rename_i h
@@ -615,9 +615,9 @@ instance : Sub (Quantity k κ) := ⟨sub⟩
             obtain ⟨⟨hy1, hxden⟩, hxnum⟩ := h
             have hxf : x.unit.factor = 1000000 := by
               have heq := rat_eq_num_div_den x.unit.factor; rw [hxden, hxnum] at heq; grind
-            simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10, hy1, hxf]
-            have h10 : (10 : Rat) ^ (-6 : Int) * 1000000 = 1 := by
-              rw [show (-6 : Int) = -((6 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
+            simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, Decimal.val_scalePow10Small, hy1, hxf]
+            have h10 : (10 : Rat) ^ (-6 : Int32).toInt * 1000000 = 1 := by
+              rw [show (-6 : Int32).toInt = -((6 : Nat) : Int) from rfl, Rat.zpow_neg, Rat.zpow_natCast]; grind
             grind
           · split
             · rename_i h
@@ -627,14 +627,14 @@ instance : Sub (Quantity k κ) := ⟨sub⟩
                 have heq := rat_eq_num_div_den y.unit.factor; rw [hyden] at heq; grind
               simp only [value, make_unit, make_amount, adopt_unit, adopt_amount, qunit, Decimal.val_add, hx1, Rat.mul_one]
               split
-              · rename_i h1000; rw [Decimal.val_scalePow10, hyf, h1000]; rfl
+              · rename_i h1000; rw [Decimal.val_scalePow10Small, hyf, h1000]; rfl
               · split
-                · rename_i h100; rw [Decimal.val_scalePow10, hyf, h100]; rfl
+                · rename_i h100; rw [Decimal.val_scalePow10Small, hyf, h100]; rfl
                 · split
-                  · rename_i h10; rw [Decimal.val_scalePow10, hyf, h10]; rfl
+                  · rename_i h10; rw [Decimal.val_scalePow10Small, hyf, h10]; rfl
                   · split
-                    · rename_i h1e6; rw [Decimal.val_scalePow10, hyf, h1e6]; rfl
-                    · rw [Decimal.val_mul, Decimal.val_ofInt, ← hyf]
+                    · rename_i h1e6; rw [Decimal.val_scalePow10Small, hyf, h1e6]; rfl
+                    · rw [Decimal.val_mulSmallInt, ← hyf]
             · exact value_ofValue ..
 @[simp] theorem value_neg (x : Quantity k κ) : (-x).value = -x.value := by
   show (-x.amount).val * x.unit.factor = -(x.amount.val * x.unit.factor); simp; grind
