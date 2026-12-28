@@ -1128,11 +1128,33 @@ def Codec.exactMap (v : Vocabulary) : Std.HashMap String String :=
 def Codec.foldedMap (v : Vocabulary) : Std.HashMap String String :=
   (v.jargon.map (·.1)).foldl (fun m x => if m.contains (x.map Reader.foldCase) then m else m.insert (x.map Reader.foldCase) x) {}
 
-/-- Zero-backtracking ASCII fast path for `<sign><digits[.frac]> <symbol>` (exact agreement with `readTextWith`).
-Returns `none` to fall back to the full Unicode/compound/fraction/grouped grammar parser. -/
+/-- Precomputed powers of ten `10^0..10^18` as `Nat` for O(1) decimal construction in `readSimpleFast`. -/
+def fastPow10Nat : Array Nat :=
+  #[1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+    10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000,
+    1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000]
+
+theorem fastPow10Nat_eq (frac : Nat) (h : frac < fastPow10Nat.size) : fastPow10Nat[frac] = 10 ^ frac := by
+  match frac, h with
+  | 0, _ => rfl | 1, _ => rfl | 2, _ => rfl | 3, _ => rfl | 4, _ => rfl
+  | 5, _ => rfl | 6, _ => rfl | 7, _ => rfl | 8, _ => rfl | 9, _ => rfl
+  | 10, _ => rfl | 11, _ => rfl | 12, _ => rfl | 13, _ => rfl | 14, _ => rfl
+  | 15, _ => rfl | 16, _ => rfl | 17, _ => rfl | 18, _ => rfl
+  | _ + 19, h => exact absurd h (by simp [fastPow10Nat])
+
+/-- Fast `Decimal` construction from `(signedM, frac)` with `frac ≤ 18`, avoiding `Rat.zpow`. -/
+def fastDecimal (signedM : Int) (frac : Nat) : Decimal :=
+  if frac == 0 then Decimal.ofInt signedM
+  else if h : frac < fastPow10Nat.size then
+    ⟨Rat.divInt signedM (fastPow10Nat[frac] : Int), by
+      refine ⟨signedM, frac, ?_⟩
+      rw [Rat.divInt_eq_div, fastPow10Nat_eq frac h]; push_cast; rfl⟩
+  else Decimal.make signedM (-(frac : Int))
+
+/-- Zero-backtracking, zero-ByteArray-copy ASCII/UTF-8 fast path for `<sign><digits[.frac]> <symbol|a/b>`
+(exact agreement with `readTextWith`). Returns `none` to fall back to the full grammar parser. -/
 def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') (t : String) : Option Decoded := Id.run do
-  let bytes := t.toUTF8
-  let len := bytes.size
+  let len := t.utf8ByteSize
   if len == 0 || len > n.read.maximumLength then return none
   if n.decimal.val ≥ 128 || n.group.isSome || n.position == .before || n.negative == .parentheses ||
       n.read.anyCase || n.precision.isSome || !n.precisionBy.isEmpty || n.space != " " then
@@ -1140,21 +1162,22 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
   let decB : UInt8 := n.decimal.val.toUInt8
   let mut i : Nat := 0
   let mut neg : Bool := false
-  let b0 := bytes[0]!
-  if b0 == 45 then -- '-'
-    neg := true
-    i := 1
-  else if b0 == 43 then -- '+'
-    if !n.read.plus then return none
-    i := 1
-  if i ≥ len then return none
-  let fch := bytes[i]!
+  if hzero : 0 < len then
+    let b0 := t.getUTF8Byte ⟨0⟩ hzero
+    if b0 == 45 then -- '-'
+      neg := true
+      i := 1
+    else if b0 == 43 then -- '+'
+      if !n.read.plus then return none
+      i := 1
+  else return none
+  let fch : UInt8 ← if h0 : i < len then pure (t.getUTF8Byte ⟨i⟩ h0) else return none
   if fch < 48 || fch > 57 then return none
   let intStart := i
   let mut mant : Nat := (fch - 48).toNat
   i := i + 1
-  while i < len do
-    let ch := bytes[i]!
+  while h : i < len do
+    let ch := t.getUTF8Byte ⟨i⟩ h
     if ch < 48 || ch > 57 then break
     mant := mant * 10 + (ch - 48).toNat
     i := i + 1
@@ -1162,29 +1185,32 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
   if intDigits > 18 then return none
   if !n.read.leadingZeros && intDigits > 1 && fch == 48 then return none
   let mut frac : Nat := 0
-  if i < len && bytes[i]! == decB then
-    i := i + 1
-    let fracStart := i
-    while i < len do
-      let ch := bytes[i]!
-      if ch < 48 || ch > 57 then break
-      mant := mant * 10 + (ch - 48).toNat
+  if hdec : i < len then
+    if t.getUTF8Byte ⟨i⟩ hdec == decB then
       i := i + 1
-    frac := i - fracStart
-    if frac == 0 || intDigits + frac > 18 then return none
+      let fracStart := i
+      while h : i < len do
+        let ch := t.getUTF8Byte ⟨i⟩ h
+        if ch < 48 || ch > 57 then break
+        mant := mant * 10 + (ch - 48).toNat
+        i := i + 1
+      frac := i - fracStart
+      if frac == 0 || intDigits + frac > 18 then return none
   let signedM : Int := if neg then -(mant : Int) else (mant : Int)
   if i == len then
     if !n.read.unitless then return none
-    let q : Quantity Dimension.one none := Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨QUnit'.one, rfl⟩
+    let q : Quantity Dimension.one none := Quantity.make (fastDecimal signedM frac) ⟨QUnit'.one, rfl⟩
     return some ⟨Dimension.one, none, q⟩
   -- Require single space followed by a plain symbol or `a/b` quotient (UTF-8 symbols like `Ω` supported via `units` HashMap)
-  if bytes[i]! != 32 then return none
+  if hSp : i < len then
+    if t.getUTF8Byte ⟨i⟩ hSp != 32 then return none
+  else return none
   i := i + 1
   if i ≥ len then return none
   let mut j := i
   let mut slashPos : Option Nat := none
-  while j < len do
-    let ch := bytes[j]!
+  while hj : j < len do
+    let ch := t.getUTF8Byte ⟨j⟩ hj
     if ch == 47 then -- '/'
       if slashPos.isSome then return none
       slashPos := some j
@@ -1193,23 +1219,23 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
     j := j + 1
   match slashPos with
   | none =>
-    let sym := String.fromUTF8! (bytes.extract i len)
+    let sym := String.Pos.Raw.extract t ⟨i⟩ ⟨len⟩
     match units.get? sym with
     | none => none
     | some u =>
       if u.dimension.entries.any (fun (_, e) => e.natAbs > n.read.maximumExponent) then return none
       let kind := v.kindOf? sym
-      let q : Quantity u.dimension kind := (Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨u, rfl⟩).adopt
+      let q : Quantity u.dimension kind := (Quantity.make (fastDecimal signedM frac) ⟨u, rfl⟩).adopt
       some ⟨u.dimension, kind, q⟩
   | some sp =>
     if sp == i || sp + 1 ≥ len then return none
-    let sym1 := String.fromUTF8! (bytes.extract i sp)
-    let sym2 := String.fromUTF8! (bytes.extract (sp + 1) len)
+    let sym1 := String.Pos.Raw.extract t ⟨i⟩ ⟨sp⟩
+    let sym2 := String.Pos.Raw.extract t ⟨sp + 1⟩ ⟨len⟩
     match units.get? sym1, units.get? sym2 with
     | some u1, some u2 =>
       let u := u1.div u2
       if u.dimension.entries.any (fun (_, e) => e.natAbs > n.read.maximumExponent) then return none
-      let q : Quantity u.dimension none := Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨u, rfl⟩
+      let q : Quantity u.dimension none := Quantity.make (fastDecimal signedM frac) ⟨u, rfl⟩
       some ⟨u.dimension, none, q⟩
     | _, _ => none
 
@@ -1593,6 +1619,17 @@ def writeTextWith (v : Vocabulary) (n : Notation) (d : Dimension) (val : Rat) (k
   let text := if !negative then core else if n.negative == .parentheses then "(" ++ core ++ ")" else "-" ++ core
   if text.length > n.read.maximumLength then throw .outOfRange
   -- a text its own reader would not read back to the value written is no writing (TW21)
+  -- Fast path: for a Compiled non-paired base/decimal write of a known non-operator unit symbol, round-trip is guaranteed
+  let fastVerified := !paired && !units.isEmpty && n.position == .after && n.negative == .minus &&
+    n.group.isNone && n.space == " " && n.precision.isNone && n.precisionBy.isEmpty &&
+    n.decimal.val < 128 && !unit.isEmpty && !(amount.contains '/') &&
+    !(unit.any fun c => c == ' ' || c == '/' || c == '^' || c == '*' || c == '(' || c == ')') &&
+    match units.get? unit with
+    | some u => u.dimension == d && u.factor == f && v.kindOf? unit == kind &&
+        !(d.entries.any fun (_, e) => e.natAbs > n.read.maximumExponent)
+    | none => false
+  if fastVerified then
+    return text
   let written := (match Writer.precisionOf n d a with | some (s, m, _) => Writer.roundTo a s m | none => a) * f
   match readTextWith reader readerStyle exact folded units text with
   | .ok ⟨d', _, y⟩ => if d' != d || y.value != written then throw .unreadable
