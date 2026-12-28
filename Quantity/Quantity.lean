@@ -253,70 +253,106 @@ private def pushFixedDigitsQ (buf : ByteArray) (v : UInt64) (width : Nat) : Byte
     let b := pushFixedDigitsQ buf (v / 10) w
     b.push ((v % 10).toUInt8 + 48)
 
+private def stripU64TrailQ (m : UInt64) (e : Int32) (fuel : Nat) : UInt64 × Int32 :=
+  match fuel with
+  | 0 => (m, e)
+  | fuel + 1 =>
+    if m % 10 == 0 then stripU64TrailQ (m / 10) (e + Decimal.i32One) fuel
+    else (m, e)
+
+private def formatSmallBaseCore (neg : Bool) (am : UInt64) (effE : Int32)
+    (sym : @& String) (symLen : Nat) (maxLen : Nat) (decByte : UInt8) (grpByte : UInt8) : String :=
+  if effE == Decimal.i32Zero then
+    let buf := ByteArray.emptyWithCapacity (30 + sym.utf8ByteSize)
+    let buf := if neg then buf.push 45 else buf
+    let buf := if grpByte == 0 then pushUInt64AsciiQ buf am else pushUInt64GroupedQ buf am grpByte
+    let numLen := buf.size
+    if numLen + 1 + symLen ≤ maxLen then
+      let buf := buf.push 32
+      let buf := pushStrBytesQ buf sym
+      String.fromUTF8! buf
+    else ""
+  else if effE == i32Neg1Q then
+    let buf := ByteArray.emptyWithCapacity (32 + sym.utf8ByteSize)
+    let buf := if neg then buf.push 45 else buf
+    let whole := am / 10
+    let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
+    let buf := buf.push decByte
+    let buf := buf.push ((am % 10).toUInt8 + 48)
+    let numLen := buf.size
+    if numLen + 1 + symLen ≤ maxLen then
+      let buf := buf.push 32
+      let buf := pushStrBytesQ buf sym
+      String.fromUTF8! buf
+    else ""
+  else if effE == i32Neg2Q then
+    let buf := ByteArray.emptyWithCapacity (34 + sym.utf8ByteSize)
+    let buf := if neg then buf.push 45 else buf
+    let whole := am / 100
+    let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
+    let f := am % 100
+    let buf := buf.push decByte
+    let buf := buf.push ((f / 10).toUInt8 + 48)
+    let buf := buf.push ((f % 10).toUInt8 + 48)
+    let numLen := buf.size
+    if numLen + 1 + symLen ≤ maxLen then
+      let buf := buf.push 32
+      let buf := pushStrBytesQ buf sym
+      String.fromUTF8! buf
+    else ""
+  else if effE < Decimal.i32Zero && effE ≥ (-18 : Int32) then
+    let fracW := (-effE).toInt.toNat
+    let p := pow10U64Q fracW
+    let whole := am / p
+    let frac := am % p
+    let buf := ByteArray.emptyWithCapacity (36 + fracW + sym.utf8ByteSize)
+    let buf := if neg then buf.push 45 else buf
+    let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
+    let buf := buf.push decByte
+    let buf := pushFixedDigitsQ buf frac fracW
+    let numLen := buf.size
+    if numLen + 1 + symLen ≤ maxLen then
+      let buf := buf.push 32
+      let buf := pushStrBytesQ buf sym
+      String.fromUTF8! buf
+    else ""
+  else if effE > Decimal.i32Zero && effE ≤ (6 : Int32) then
+    let p := pow10U64Q effE.toInt.toNat
+    if am ≤ 9000000000000000000 / p then
+      let scaled := am * p
+      let buf := ByteArray.emptyWithCapacity (30 + sym.utf8ByteSize)
+      let buf := if neg then buf.push 45 else buf
+      let buf := if grpByte == 0 then pushUInt64AsciiQ buf scaled else pushUInt64GroupedQ buf scaled grpByte
+      let numLen := buf.size
+      if numLen + 1 + symLen ≤ maxLen then
+        let buf := buf.push 32
+        let buf := pushStrBytesQ buf sym
+        String.fromUTF8! buf
+      else ""
+    else ""
+  else ""
+
 @[no_expose] def encodeSmallBase (x : @& Quantity k κ) (sym : @& String) (symLen : Nat) (maxLen : Nat)
     (decByte : UInt8 := 46) (grpByte : UInt8 := 0) : String :=
   match x with
   | .mkSmall u m e _ _ _ _ =>
     let p10 := u.pow10
-    if p10 == notPow10 then ""
-    else
+    if p10 != notPow10 then
       let effE := if m == Decimal.i64Zero then Decimal.i32Zero else e + p10.toInt32
       let neg := m < Decimal.i64Zero
       let am : UInt64 := if neg then (-m).toUInt64 else m.toUInt64
-      if effE == Decimal.i32Zero then
-        let buf := ByteArray.emptyWithCapacity (30 + sym.utf8ByteSize)
-        let buf := if neg then buf.push 45 else buf
-        let buf := if grpByte == 0 then pushUInt64AsciiQ buf am else pushUInt64GroupedQ buf am grpByte
-        let numLen := buf.size
-        if numLen + 1 + symLen ≤ maxLen then
-          let buf := buf.push 32
-          let buf := pushStrBytesQ buf sym
-          String.fromUTF8! buf
-        else ""
-      else if effE == i32Neg1Q then
-        let buf := ByteArray.emptyWithCapacity (32 + sym.utf8ByteSize)
-        let buf := if neg then buf.push 45 else buf
-        let whole := am / 10
-        let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
-        let buf := buf.push decByte
-        let buf := buf.push ((am % 10).toUInt8 + 48)
-        let numLen := buf.size
-        if numLen + 1 + symLen ≤ maxLen then
-          let buf := buf.push 32
-          let buf := pushStrBytesQ buf sym
-          String.fromUTF8! buf
-        else ""
-      else if effE == i32Neg2Q then
-        let buf := ByteArray.emptyWithCapacity (34 + sym.utf8ByteSize)
-        let buf := if neg then buf.push 45 else buf
-        let whole := am / 100
-        let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
-        let f := am % 100
-        let buf := buf.push decByte
-        let buf := buf.push ((f / 10).toUInt8 + 48)
-        let buf := buf.push ((f % 10).toUInt8 + 48)
-        let numLen := buf.size
-        if numLen + 1 + symLen ≤ maxLen then
-          let buf := buf.push 32
-          let buf := pushStrBytesQ buf sym
-          String.fromUTF8! buf
-        else ""
-      else if effE < Decimal.i32Zero && effE ≥ (-18 : Int32) then
-        let fracW := (-effE).toInt.toNat
-        let p := pow10U64Q fracW
-        let whole := am / p
-        let frac := am % p
-        let buf := ByteArray.emptyWithCapacity (36 + fracW + sym.utf8ByteSize)
-        let buf := if neg then buf.push 45 else buf
-        let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
-        let buf := buf.push decByte
-        let buf := pushFixedDigitsQ buf frac fracW
-        let numLen := buf.size
-        if numLen + 1 + symLen ≤ maxLen then
-          let buf := buf.push 32
-          let buf := pushStrBytesQ buf sym
-          String.fromUTF8! buf
-        else ""
+      formatSmallBaseCore neg am effE sym symLen maxLen decByte grpByte
+    else
+      let si := u.smallInt
+      if si != Decimal.i64Zero && (-2000000000 : Int64) ≤ m && m ≤ (2000000000 : Int64) then
+        if m == Decimal.i64Zero then
+          formatSmallBaseCore false 0 Decimal.i32Zero sym symLen maxLen decByte grpByte
+        else
+          let prod := m * si
+          let neg := prod < Decimal.i64Zero
+          let am0 : UInt64 := if neg then (-prod).toUInt64 else prod.toUInt64
+          let (am, effE) := if am0 % 10 == 0 then stripU64TrailQ am0 e 19 else (am0, e)
+          formatSmallBaseCore neg am effE sym symLen maxLen decByte grpByte
       else ""
   | .mkBig .. => ""
 
@@ -352,6 +388,24 @@ private theorem value_ofDecimal (d : Decimal) (u : QUnit k) : (ofDecimal d u : Q
       (fun _ => Decimal.notDiv10_spec hok.2.2.2.2 hok.1)
   else
     ofDecimal (Decimal.normalize m.toInt e.toInt) u
+
+theorem makeSmallFast_unit (m : Int64) (e : Int32) (u : QUnit k) :
+    (makeSmallFast m e u : Quantity k).unit = u.1 := by
+  unfold makeSmallFast; split
+  · rfl
+  · split
+    · rfl
+    · exact ofDecimal_unit ..
+
+theorem makeSmallFast_value (m : Int64) (e : Int32) (u : QUnit k) :
+    (makeSmallFast m e u : Quantity k).value = (m.toInt : Rat) * (10 : Rat) ^ e.toInt * u.1.factor := by
+  unfold makeSmallFast; split
+  · rename_i hm
+    simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hm, Decimal.i64Zero_eq]
+    push_cast; grind
+  · split
+    · rfl
+    · rw [value_ofDecimal, Decimal.val_normalize]
 
 @[simp] theorem make_unit (d : Decimal) (u : QUnit k) : (make d u).unit = u.1 := ofDecimal_unit d u
 @[simp] theorem make_amount (d : Decimal) (u : QUnit k) : (make d u).amount = d := ofDecimal_amount d u
@@ -792,6 +846,12 @@ private theorem convertSmallInt_spec (uq : QUnit') (mq : Int64) (eq : Int32) (u 
         .ok (convertSmallInt uq mq eq u hs hfit)
       else
         .ok (ofDecimal (Decimal.normalize (mq.toInt * uq.smallInt.toInt) eq.toInt) u)
+    else if hsr : uq.pow10 = 0 ∧ u.1.factor.num = 5 ∧ u.1.factor.den ≤ 100000 ∧
+        smallNegMulLim64 ≤ mq ∧ mq ≤ smallMulLim64 ∧ smallNegELim32 < eq then
+      let f2d : Int64 := Int64.ofInt (2 * (u.1.factor.den : Int))
+      let prod : Int64 := mq * f2d
+      let ne : Int32 := eq - Decimal.i32One
+      .ok (makeSmallFast prod ne u).adopt
     else if uq.factor = u.1.factor then
       .ok (.mkSmall u.1 mq eq u.2 hins hze hnt)
     else
@@ -860,13 +920,40 @@ theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok
               (mq.toInt : Rat) * (10 : Rat) ^ eq.toInt * uq.factor
             rw [hfuq]; push_cast; grind
       · split at h
-        · rename_i _ _ hEq; simp only [Except.ok.injEq] at h; subst h
-          exact ⟨by simp only [value, unit, amount, hEq], rfl⟩
+        · rename_i _ _ hsr
+          simp only [Except.ok.injEq] at h; subst h
+          have hfuq : uq.factor = 1 := QUnit'.factor_eq_one_of_pow10_zero hsr.1
+          have hfd_pos : 0 < u.1.factor.den := u.1.factor.den_pos
+          have hfd_le : u.1.factor.den ≤ 100000 := hsr.2.2.1
+          have hmq1 : -(2000000000 : Int) ≤ mq.toInt := Int64.le_iff_toInt_le.mp hsr.2.2.2.1
+          have hmq2 : mq.toInt ≤ 2000000000 := Int64.le_iff_toInt_le.mp hsr.2.2.2.2.1
+          have hf2d : (Int64.ofInt (2 * (u.1.factor.den : Int))).toInt = 2 * (u.1.factor.den : Int) := by
+            rw [Int64.toInt_ofInt]; exact bmod64_eq (by omega) (by omega)
+          have hprod_b := Decimal.mul_bound_2e9 ⟨hmq1, hmq2⟩
+            (show -(2000000000 : Int) ≤ 2 * (u.1.factor.den : Int) ∧ 2 * (u.1.factor.den : Int) ≤ 2000000000 by omega)
+          have hprod : (mq * Int64.ofInt (2 * (u.1.factor.den : Int))).toInt = mq.toInt * (2 * (u.1.factor.den : Int)) := by
+            rw [Int64.toInt_mul, hf2d]; exact bmod64_eq (by omega) (by omega)
+          have heq1 : -(1000000000 : Int) < eq.toInt := Int32.lt_iff_toInt_lt.mp hsr.2.2.2.2.2
+          have heq2 : eq.toInt ≤ 1000000000 := hins.2.2.2
+          have hne : (eq - Decimal.i32One).toInt = eq.toInt - 1 := by
+            rw [Int32.toInt_sub, Decimal.i32One_eq]; change (eq.toInt - 1).bmod (2 ^ 32) = eq.toInt - 1
+            exact bmod32_eq (by omega) (by omega)
+          have hrat : u.1.factor = (5 : Rat) / (u.1.factor.den : Rat) := by
+            have := rat_eq_num_div_den u.1.factor; rw [hsr.2.1] at this; exact this
+          have hden_ne : (u.1.factor.den : Rat) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt hfd_pos)
+          refine ⟨?_, by rw [adopt_unit, makeSmallFast_unit]⟩
+          rw [value_adopt, makeSmallFast_value, hprod, hne]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfuq, Rat.mul_one]
+          rw [hrat, show eq.toInt - 1 = eq.toInt + (-1 : Int) by omega, ten_zpow_add, Rat.zpow_neg, Rat.zpow_one]
+          push_cast; grind
         · split at h
-          · simp only [Except.ok.injEq] at h; subst h
-            have hpos := Rat.ne_of_gt u.1.pos
-            exact ⟨by rw [value_ofDecimal, Decimal.val_ofRatExact]; grind, ofDecimal_unit ..⟩
-          · simp at h
+          · rename_i _ _ _ hEq; simp only [Except.ok.injEq] at h; subst h
+            exact ⟨by simp only [value, unit, amount, hEq], rfl⟩
+          · split at h
+            · simp only [Except.ok.injEq] at h; subst h
+              have hpos := Rat.ne_of_gt u.1.pos
+              exact ⟨by rw [value_ofDecimal, Decimal.val_ofRatExact]; grind, ofDecimal_unit ..⟩
+            · simp at h
   | .mkBig uq mq eq hdim hout hze hnt =>
     simp only [convert] at h
     split at h
@@ -902,11 +989,13 @@ theorem convert_nonTerminating {q : Quantity k κ} {u : QUnit k} (h : q.convert 
         · simp at h
         · split at h
           · simp at h
-          · rename_i hn; intro d hd; apply hn
-            have := Rat.ne_of_gt u.1.pos
-            have : (Quantity.mkSmall uq mq eq hdim hins hze hnt : Quantity k κ).value / u.1.factor = d.val := by
-              rw [← hd]; simp only [value_make]; grind
-            rw [this]; exact d.isDecimal
+          · split at h
+            · simp at h
+            · rename_i hn; intro d hd; apply hn
+              have := Rat.ne_of_gt u.1.pos
+              have : (Quantity.mkSmall uq mq eq hdim hins hze hnt : Quantity k κ).value / u.1.factor = d.val := by
+                rw [← hd]; simp only [value_make]; grind
+              rw [this]; exact d.isDecimal
   | .mkBig uq mq eq hdim hout hze hnt =>
     simp only [convert] at h
     split at h
@@ -924,10 +1013,374 @@ number, so past it a short call would build a number of millions of digits (`con
 `10^11` decimals panicked); the rounding is refused (`outOfRange`). -/
 def maxScale : Nat := 1000000
 
+private def roundInt64Div (m p : Int64) (mode : RoundingMode) : Int64 :=
+  let q := m / p
+  let r := m % p
+  let f : Int64 := if r < Decimal.i64Zero then q - (1 : Int64) else q
+  let rem : Int64 := if r < Decimal.i64Zero then r + p else r
+  match mode with
+  | .floor => f
+  | .ceil => if rem == Decimal.i64Zero then f else f + (1 : Int64)
+  | .toZero | .unnecessary => if m ≥ Decimal.i64Zero then f else if rem == Decimal.i64Zero then f else f + (1 : Int64)
+  | .fromZero => if m ≥ Decimal.i64Zero then (if rem == Decimal.i64Zero then f else f + (1 : Int64)) else f
+  | _ =>
+    let twice : Int64 := rem + rem
+    if twice < p then f
+    else if p < twice then f + (1 : Int64)
+    else
+      match mode with
+      | .halfCeil => f + (1 : Int64)
+      | .halfFloor => f
+      | .halfToZero => if m ≥ Decimal.i64Zero then f else f + (1 : Int64)
+      | .halfFromZero => if m ≥ Decimal.i64Zero then f + (1 : Int64) else f
+      | .halfEven => if (f % (2 : Int64)) == Decimal.i64Zero then f else f + (1 : Int64)
+      | _ => if (f % (2 : Int64)) == Decimal.i64Zero then f + (1 : Int64) else f
+
+private theorem rat_floor_eq_of_bounds {x : Rat} {f : Int} (h1 : (f : Rat) ≤ x) (h2 : x < (f : Rat) + 1) :
+    x.floor = f := by
+  have ⟨fb1, fb2⟩ := floor_bounds x
+  have hi1 : x.floor < f + 1 := by exact_mod_cast (show (x.floor : Rat) < ((f + 1 : Int) : Rat) by push_cast; grind)
+  have hi2 : f < x.floor + 1 := by exact_mod_cast (show (f : Rat) < ((x.floor + 1 : Int) : Rat) by push_cast; grind)
+  omega
+
+private theorem rat_ceil_eq_of_bounds {x : Rat} {c : Int} (h1 : (c : Rat) - 1 < x) (h2 : x ≤ (c : Rat)) :
+    x.ceil = c := by
+  have ⟨cb1, cb2⟩ := ceil_bounds x
+  have hi1 : c - 1 < x.ceil := by exact_mod_cast (show ((c - 1 : Int) : Rat) < (x.ceil : Rat) by push_cast; grind)
+  have hi2 : x.ceil - 1 < c := by exact_mod_cast (show ((x.ceil - 1 : Int) : Rat) < (c : Rat) by push_cast; grind)
+  omega
+
+private theorem int_tdiv_bounds_nonneg (m p : Int) (hp : 0 < p) (hm0 : 0 ≤ m) (hm2 : m ≤ 4000000000000000000) :
+    0 ≤ m.tdiv p ∧ m.tdiv p ≤ 4000000000000000000 ∧ 0 ≤ m.tmod p ∧ m.tmod p < p := by
+  have hmul : p * m.tdiv p + m.tmod p = m := Int.mul_tdiv_add_tmod m p
+  have hr1 : 0 ≤ m.tmod p := Int.tmod_nonneg p hm0
+  have hr2 : m.tmod p < p := Int.tmod_lt_of_pos m hp
+  have hq1 : 0 ≤ m.tdiv p := Int.tdiv_nonneg hm0 (by omega)
+  have hq2 : m.tdiv p ≤ m := by
+    have : 1 * m.tdiv p ≤ p * m.tdiv p := Int.mul_le_mul_of_nonneg_right (by omega) hq1
+    omega
+  omega
+
+private theorem int_tdiv_bounds (m p : Int) (hp : 0 < p) (hm1 : -4000000000000000000 ≤ m) (hm2 : m ≤ 4000000000000000000) :
+    -4000000000000000000 ≤ m.tdiv p ∧ m.tdiv p ≤ 4000000000000000000 ∧ -p < m.tmod p ∧ m.tmod p < p := by
+  by_cases h0 : 0 ≤ m
+  · have := int_tdiv_bounds_nonneg m p hp h0 hm2; omega
+  · have hpos : 0 ≤ -m := by omega
+    have hb := int_tdiv_bounds_nonneg (-m) p hp hpos (by omega)
+    rw [Int.neg_tdiv, Int.neg_tmod] at hb; omega
+
+private theorem int_tmod_two_eq_zero_iff (n : Int) : n.tmod 2 = 0 ↔ n % 2 = 0 := by
+  by_cases h : 0 ≤ n
+  · rw [Int.tmod_eq_emod_of_nonneg h]
+  · have hpos : 0 ≤ -n := by omega
+    have := Int.tmod_eq_emod_of_nonneg hpos (b := 2)
+    rw [Int.neg_tmod] at this
+    omega
+
+private theorem roundInt64Div_half_eq (m p f rem : Int64) (mode : RoundingMode)
+    (hf1 : (f + (1 : Int64)).toInt = f.toInt + 1)
+    (htwice : (rem + rem).toInt = rem.toInt + rem.toInt)
+    (hm0_iff : (0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat) ↔ 0 ≤ m.toInt)
+    (hpar_iff : f % (2 : Int64) = 0 ↔ f.toInt % 2 = 0)
+    (hlt_half : (rem.toInt : Rat) / (p.toInt : Rat) < 1 / 2 ↔ rem.toInt + rem.toInt < p.toInt)
+    (hgt_half : (1 / 2 : Rat) < (rem.toInt : Rat) / (p.toInt : Rat) ↔ p.toInt < rem.toInt + rem.toInt) :
+    (let twice : Int64 := rem + rem
+     if twice < p then f
+     else if p < twice then f + (1 : Int64)
+     else
+       match mode with
+       | .halfCeil => f + (1 : Int64)
+       | .halfFloor => f
+       | .halfToZero => if m ≥ Decimal.i64Zero then f else f + (1 : Int64)
+       | .halfFromZero => if m ≥ Decimal.i64Zero then f + (1 : Int64) else f
+       | .halfEven => if (f % (2 : Int64)) == Decimal.i64Zero then f else f + (1 : Int64)
+       | _ => if (f % (2 : Int64)) == Decimal.i64Zero then f + (1 : Int64) else f).toInt =
+    (let d := (rem.toInt : Rat) / (p.toInt : Rat)
+     if d < 1 / 2 then f.toInt
+     else if 1 / 2 < d then f.toInt + 1
+     else
+       match mode with
+       | .halfCeil => f.toInt + 1
+       | .halfFloor => f.toInt
+       | .halfToZero => if 0 ≤ (m.toInt : Rat) / (p.toInt : Rat) then f.toInt else f.toInt + 1
+       | .halfFromZero => if 0 ≤ (m.toInt : Rat) / (p.toInt : Rat) then f.toInt + 1 else f.toInt
+       | .halfEven => if f.toInt % 2 = 0 then f.toInt else f.toInt + 1
+       | _ => if f.toInt % 2 = 0 then f.toInt + 1 else f.toInt) := by
+  dsimp only
+  by_cases h1 : rem.toInt + rem.toInt < p.toInt
+  · have ha : rem + rem < p := Int64.lt_iff_toInt_lt.mpr (by rw [htwice]; exact h1)
+    have hb : (rem.toInt : Rat) / (p.toInt : Rat) < 1 / 2 := hlt_half.mpr h1
+    simp [ha, hb]
+  · have ha : ¬ (rem + rem < p) := fun h => h1 (by have := Int64.lt_iff_toInt_lt.mp h; omega)
+    have hb : ¬ ((rem.toInt : Rat) / (p.toInt : Rat) < 1 / 2) := fun h => h1 (hlt_half.mp h)
+    simp only [ha, hb, ↓reduceIte]
+    by_cases h2 : p.toInt < rem.toInt + rem.toInt
+    · have ha2 : p < rem + rem := Int64.lt_iff_toInt_lt.mpr (by rw [htwice]; exact h2)
+      have hb2 : (1 / 2 : Rat) < (rem.toInt : Rat) / (p.toInt : Rat) := hgt_half.mpr h2
+      simp [ha2, hb2, hf1]
+    · have ha2 : ¬ (p < rem + rem) := fun h => h2 (by have := Int64.lt_iff_toInt_lt.mp h; omega)
+      have hb2 : ¬ ((1 / 2 : Rat) < (rem.toInt : Rat) / (p.toInt : Rat)) := fun h => h2 (hgt_half.mp h)
+      simp only [ha2, hb2, ↓reduceIte]
+      by_cases hm0 : 0 ≤ m.toInt <;> by_cases hp2 : f.toInt % 2 = 0
+      · have hm0r : (0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat) := hm0_iff.mpr hm0
+        have hm0i : (0 : Int64) ≤ m := Int64.le_iff_toInt_le.mpr (by simpa using hm0)
+        have hp2i : f % (2 : Int64) = 0 := hpar_iff.mpr hp2
+        cases mode <;> simp [hm0r, hm0i, hp2, hp2i, hf1, Decimal.i64Zero]
+      · have hm0r : (0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat) := hm0_iff.mpr hm0
+        have hm0i : (0 : Int64) ≤ m := Int64.le_iff_toInt_le.mpr (by simpa using hm0)
+        have hp2i : ¬ (f % (2 : Int64) = 0) := fun h => hp2 (hpar_iff.mp h)
+        cases mode <;> simp [hm0r, hm0i, hp2, hp2i, hf1, Decimal.i64Zero]
+      · have hm0r : ¬ ((0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat)) := fun h => hm0 (hm0_iff.mp h)
+        have hm0i : ¬ ((0 : Int64) ≤ m) := fun h => hm0 (by have := Int64.le_iff_toInt_le.mp h; simpa using this)
+        have hp2i : f % (2 : Int64) = 0 := hpar_iff.mpr hp2
+        cases mode <;> simp [hm0r, hm0i, hp2, hp2i, hf1, Decimal.i64Zero]
+      · have hm0r : ¬ ((0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat)) := fun h => hm0 (hm0_iff.mp h)
+        have hm0i : ¬ ((0 : Int64) ≤ m) := fun h => hm0 (by have := Int64.le_iff_toInt_le.mp h; simpa using this)
+        have hp2i : ¬ (f % (2 : Int64) = 0) := fun h => hp2 (hpar_iff.mp h)
+        cases mode <;> simp [hm0r, hm0i, hp2, hp2i, hf1, Decimal.i64Zero]
+
+private theorem roundInt64Div_eq_roundRat (m p : Int64) (mode : RoundingMode)
+    (hm : -4000000000000000000 ≤ m.toInt ∧ m.toInt ≤ 4000000000000000000)
+    (hp : 10 ≤ p.toInt ∧ p.toInt ≤ 1000000000000000000) :
+    (roundInt64Div m p mode).toInt = roundRat ((m.toInt : Rat) / (p.toInt : Rat)) mode := by
+  have hb := int_tdiv_bounds m.toInt p.toInt (by omega) hm.1 hm.2
+  have hq : (m / p).toInt = m.toInt.tdiv p.toInt := by
+    rw [Int64.toInt_div]; exact bmod64_eq (by omega) (by omega)
+  have hr : (m % p).toInt = m.toInt.tmod p.toInt := Int64.toInt_mod m p
+  have hmul : p.toInt * (m / p).toInt + (m % p).toInt = m.toInt := by
+    rw [hq, hr]; exact Int.mul_tdiv_add_tmod m.toInt p.toInt
+  let f : Int64 := if m % p < Decimal.i64Zero then (m / p) - (1 : Int64) else (m / p)
+  let rem : Int64 := if m % p < Decimal.i64Zero then (m % p) + p else (m % p)
+  have hf_eq : f.toInt = if (m % p).toInt < 0 then (m / p).toInt - 1 else (m / p).toInt := by
+    dsimp only [f]; split
+    · rename_i hlt
+      have hlt' : (m % p).toInt < 0 := Int64.lt_iff_toInt_lt.mp hlt
+      simp only [hlt', ↓reduceIte, Int64.toInt_sub]
+      change ((m / p).toInt - 1).bmod (2 ^ 64) = _
+      exact bmod64_eq (by omega) (by omega)
+    · rename_i hge
+      have hge' : ¬ ((m % p).toInt < 0) := fun h => hge (Int64.lt_iff_toInt_lt.mpr h)
+      simp only [hge', ↓reduceIte]
+  have hrem_eq : rem.toInt = if (m % p).toInt < 0 then (m % p).toInt + p.toInt else (m % p).toInt := by
+    dsimp only [rem]; split
+    · rename_i hlt
+      have hlt' : (m % p).toInt < 0 := Int64.lt_iff_toInt_lt.mp hlt
+      simp only [hlt', ↓reduceIte, Int64.toInt_add]
+      exact bmod64_eq (by omega) (by omega)
+    · rename_i hge
+      have hge' : ¬ ((m % p).toInt < 0) := fun h => hge (Int64.lt_iff_toInt_lt.mpr h)
+      simp only [hge', ↓reduceIte]
+  have hf_bounds : -4000000000000000001 ≤ f.toInt ∧ f.toInt ≤ 4000000000000000000 := by omega
+  have hrem_bounds : 0 ≤ rem.toInt ∧ rem.toInt < p.toInt := by omega
+  have hdecomp : f.toInt * p.toInt + rem.toInt = m.toInt := by
+    by_cases hlt : (m % p).toInt < 0
+    · simp only [hlt, ↓reduceIte] at hf_eq hrem_eq; rw [hf_eq, hrem_eq]; grind
+    · simp only [hlt, ↓reduceIte] at hf_eq hrem_eq; rw [hf_eq, hrem_eq]; grind
+  have hp_pos : (0 : Rat) < (p.toInt : Rat) := by exact_mod_cast (show 0 < p.toInt by omega)
+  have hp_ne : (p.toInt : Rat) ≠ 0 := Rat.ne_of_gt hp_pos
+  have hx_eq : (m.toInt : Rat) / (p.toInt : Rat) = (f.toInt : Rat) + (rem.toInt : Rat) / (p.toInt : Rat) := by
+    have hd : (f.toInt : Rat) * (p.toInt : Rat) + (rem.toInt : Rat) = (m.toInt : Rat) := by exact_mod_cast hdecomp
+    grind
+  have hrem_ge0 : (0 : Rat) ≤ (rem.toInt : Rat) / (p.toInt : Rat) := by
+    rw [Rat.div_def]; exact Rat.mul_nonneg (by exact_mod_cast hrem_bounds.1) (Rat.le_of_lt (Rat.inv_pos.2 hp_pos))
+  have hrem_lt1 : (rem.toInt : Rat) / (p.toInt : Rat) < 1 := by
+    have hlt : (rem.toInt : Rat) < (p.toInt : Rat) := by exact_mod_cast hrem_bounds.2
+    rw [Rat.div_def]; have hinv := Rat.inv_pos.2 hp_pos
+    have := Rat.mul_lt_mul_of_pos_right hlt hinv
+    rw [Rat.mul_inv_cancel _ hp_ne] at this; exact this
+  have hfloor : ((m.toInt : Rat) / (p.toInt : Rat)).floor = f.toInt :=
+    rat_floor_eq_of_bounds (by rw [hx_eq]; grind) (by rw [hx_eq]; grind)
+  have hceil : ((m.toInt : Rat) / (p.toInt : Rat)).ceil = if rem.toInt = 0 then f.toInt else f.toInt + 1 := by
+    split
+    · rename_i h0
+      have h0' : (m.toInt : Rat) / (p.toInt : Rat) = (f.toInt : Rat) := by rw [hx_eq, h0]; grind
+      rw [h0', Rat.ceil_intCast]
+    · rename_i hne
+      have hrpos : (0 : Rat) < (rem.toInt : Rat) / (p.toInt : Rat) := by
+        rw [Rat.div_def]; exact Rat.mul_pos (by exact_mod_cast (show 0 < rem.toInt by omega)) (Rat.inv_pos.2 hp_pos)
+      exact rat_ceil_eq_of_bounds (by rw [hx_eq]; push_cast; grind) (by rw [hx_eq]; push_cast; grind)
+  have hf1 : (f + (1 : Int64)).toInt = f.toInt + 1 := by
+    rw [Int64.toInt_add]; change (f.toInt + 1).bmod (2 ^ 64) = f.toInt + 1; exact bmod64_eq (by omega) (by omega)
+  have htwice : (rem + rem).toInt = rem.toInt + rem.toInt := by
+    rw [Int64.toInt_add]; exact bmod64_eq (by omega) (by omega)
+  have hm0_iff : (0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat) ↔ 0 ≤ m.toInt := by
+    constructor
+    · intro h
+      have := Rat.mul_nonneg h (Rat.le_of_lt hp_pos)
+      rw [Rat.div_def, Rat.mul_assoc, Rat.inv_mul_cancel _ hp_ne, Rat.mul_one] at this
+      exact_mod_cast this
+    · intro h
+      rw [Rat.div_def]; exact Rat.mul_nonneg (by exact_mod_cast h) (Rat.le_of_lt (Rat.inv_pos.2 hp_pos))
+  have hrem0_iff : rem = 0 ↔ rem.toInt = 0 := by
+    constructor
+    · intro h; rw [h]; decide
+    · intro h; exact Int64.toInt_inj.mp (by rw [h]; decide)
+  have hpar_iff : f % (2 : Int64) = 0 ↔ f.toInt % 2 = 0 := by
+    have h2 : (2 : Int64).toInt = 2 := by decide
+    have hm2 : (f % (2 : Int64)).toInt = f.toInt.tmod 2 := by rw [Int64.toInt_mod, h2]
+    have hiff := int_tmod_two_eq_zero_iff f.toInt
+    constructor
+    · intro h; exact hiff.mp (by rw [← hm2, h]; decide)
+    · intro h; exact Int64.toInt_inj.mp (by rw [hm2, hiff.mpr h]; decide)
+  have hd_eq : (m.toInt : Rat) / (p.toInt : Rat) - (f.toInt : Rat) = (rem.toInt : Rat) / (p.toInt : Rat) := by
+    rw [hx_eq]; grind
+  have h2p_pos : (0 : Rat) < 2 * (p.toInt : Rat) := by grind
+  have hlt_half : (rem.toInt : Rat) / (p.toInt : Rat) < 1 / 2 ↔ rem.toInt + rem.toInt < p.toInt := by
+    constructor
+    · intro h
+      have h1 := Rat.mul_lt_mul_of_pos_right h h2p_pos
+      have h2 : ((rem.toInt + rem.toInt : Int) : Rat) < (p.toInt : Rat) := by
+        have : (rem.toInt : Rat) / (p.toInt : Rat) * (2 * (p.toInt : Rat)) = (rem.toInt : Rat) + (rem.toInt : Rat) := by grind
+        have : (1 / 2 : Rat) * (2 * (p.toInt : Rat)) = (p.toInt : Rat) := by grind
+        push_cast; grind
+      exact_mod_cast h2
+    · intro h
+      have h2 : (rem.toInt : Rat) + (rem.toInt : Rat) < (p.toInt : Rat) := by exact_mod_cast h
+      have hinv := Rat.inv_pos.2 h2p_pos
+      have h3 := Rat.mul_lt_mul_of_pos_right h2 hinv
+      have h2p_ne : (2 : Rat) * (p.toInt : Rat) ≠ 0 := Rat.ne_of_gt h2p_pos
+      have : ((rem.toInt : Rat) + (rem.toInt : Rat)) * (2 * (p.toInt : Rat))⁻¹ = (rem.toInt : Rat) / (p.toInt : Rat) := by grind
+      have : (p.toInt : Rat) * (2 * (p.toInt : Rat))⁻¹ = 1 / 2 := by grind
+      grind
+  have hgt_half : (1 / 2 : Rat) < (rem.toInt : Rat) / (p.toInt : Rat) ↔ p.toInt < rem.toInt + rem.toInt := by
+    constructor
+    · intro h
+      have h1 := Rat.mul_lt_mul_of_pos_right h h2p_pos
+      have h2 : (p.toInt : Rat) < ((rem.toInt + rem.toInt : Int) : Rat) := by
+        have : (rem.toInt : Rat) / (p.toInt : Rat) * (2 * (p.toInt : Rat)) = (rem.toInt : Rat) + (rem.toInt : Rat) := by grind
+        have : (1 / 2 : Rat) * (2 * (p.toInt : Rat)) = (p.toInt : Rat) := by grind
+        push_cast; grind
+      exact_mod_cast h2
+    · intro h
+      have h2 : (p.toInt : Rat) < (rem.toInt : Rat) + (rem.toInt : Rat) := by exact_mod_cast h
+      have hinv := Rat.inv_pos.2 h2p_pos
+      have h3 := Rat.mul_lt_mul_of_pos_right h2 hinv
+      have h2p_ne : (2 : Rat) * (p.toInt : Rat) ≠ 0 := Rat.ne_of_gt h2p_pos
+      have : ((rem.toInt : Rat) + (rem.toInt : Rat)) * (2 * (p.toInt : Rat))⁻¹ = (rem.toInt : Rat) / (p.toInt : Rat) := by grind
+      have : (p.toInt : Rat) * (2 * (p.toInt : Rat))⁻¹ = 1 / 2 := by grind
+      grind
+  have hceil_i64 : (if rem == Decimal.i64Zero then f else f + (1 : Int64)).toInt =
+      if rem.toInt = 0 then f.toInt else f.toInt + 1 := by
+    by_cases h0 : rem.toInt = 0
+    · simp [hrem0_iff.mpr h0, Decimal.i64Zero]
+    · have h0' : ¬ (rem = 0) := fun h => h0 (hrem0_iff.mp h)
+      simp [h0, h0', hf1, Decimal.i64Zero]
+  unfold roundInt64Div roundRat
+  cases mode
+  · dsimp only; rw [hceil]; exact hceil_i64
+  · exact hfloor.symm
+  · dsimp only; rw [hfloor, hceil]
+    by_cases hm0 : 0 ≤ m.toInt
+    · have hm0i : Decimal.i64Zero ≤ m := Int64.le_iff_toInt_le.mpr (by rw [Decimal.i64Zero_eq]; exact hm0)
+      simp only [hm0_iff.mpr hm0, hm0i, ↓reduceIte]; rfl
+    · have hm0r : ¬ ((0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat)) := fun h => hm0 (hm0_iff.mp h)
+      have hm0i : ¬ (Decimal.i64Zero ≤ m) := fun h => hm0 (by have := Int64.le_iff_toInt_le.mp h; rw [Decimal.i64Zero_eq] at this; exact this)
+      simp only [hm0r, hm0i, ↓reduceIte]; exact hceil_i64
+  · dsimp only; rw [hfloor, hceil]
+    by_cases hm0 : 0 ≤ m.toInt
+    · have hm0i : Decimal.i64Zero ≤ m := Int64.le_iff_toInt_le.mpr (by rw [Decimal.i64Zero_eq]; exact hm0)
+      simp only [hm0_iff.mpr hm0, hm0i, ↓reduceIte]; exact hceil_i64
+    · have hm0r : ¬ ((0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat)) := fun h => hm0 (hm0_iff.mp h)
+      have hm0i : ¬ (Decimal.i64Zero ≤ m) := fun h => hm0 (by have := Int64.le_iff_toInt_le.mp h; rw [Decimal.i64Zero_eq] at this; exact this)
+      simp only [hm0r, hm0i, ↓reduceIte]; rfl
+  · dsimp only; rw [hfloor, hd_eq]; exact roundInt64Div_half_eq m p f rem .halfCeil hf1 htwice hm0_iff hpar_iff hlt_half hgt_half
+  · dsimp only; rw [hfloor, hd_eq]; exact roundInt64Div_half_eq m p f rem .halfFloor hf1 htwice hm0_iff hpar_iff hlt_half hgt_half
+  · dsimp only; rw [hfloor, hd_eq]; exact roundInt64Div_half_eq m p f rem .halfToZero hf1 htwice hm0_iff hpar_iff hlt_half hgt_half
+  · dsimp only; rw [hfloor, hd_eq]; exact roundInt64Div_half_eq m p f rem .halfFromZero hf1 htwice hm0_iff hpar_iff hlt_half hgt_half
+  · dsimp only; rw [hfloor, hd_eq]; exact roundInt64Div_half_eq m p f rem .halfEven hf1 htwice hm0_iff hpar_iff hlt_half hgt_half
+  · dsimp only; rw [hfloor, hd_eq]; exact roundInt64Div_half_eq m p f rem .halfOdd hf1 htwice hm0_iff hpar_iff hlt_half hgt_half
+  · dsimp only; rw [hfloor, hceil]
+    by_cases hm0 : 0 ≤ m.toInt
+    · have hm0i : Decimal.i64Zero ≤ m := Int64.le_iff_toInt_le.mpr (by rw [Decimal.i64Zero_eq]; exact hm0)
+      simp only [hm0_iff.mpr hm0, hm0i, ↓reduceIte]; rfl
+    · have hm0r : ¬ ((0 : Rat) ≤ (m.toInt : Rat) / (p.toInt : Rat)) := fun h => hm0 (hm0_iff.mp h)
+      have hm0i : ¬ (Decimal.i64Zero ≤ m) := fun h => hm0 (by have := Int64.le_iff_toInt_le.mp h; rw [Decimal.i64Zero_eq] at this; exact this)
+      simp only [hm0r, hm0i, ↓reduceIte]; exact hceil_i64
+
+private theorem pow10U64Q_toInt64 (k : Nat) (hk1 : 1 ≤ k) (hk2 : k ≤ 18) :
+    ((pow10U64Q k).toInt64).toInt = (10 : Int) ^ k ∧
+    10 ≤ ((pow10U64Q k).toInt64).toInt ∧ ((pow10U64Q k).toInt64).toInt ≤ 1000000000000000000 := by
+  match k, hk1, hk2 with
+  | 1, _, _ => decide
+  | 2, _, _ => decide
+  | 3, _, _ => decide
+  | 4, _, _ => decide
+  | 5, _, _ => decide
+  | 6, _, _ => decide
+  | 7, _, _ => decide
+  | 8, _, _ => decide
+  | 9, _, _ => decide
+  | 10, _, _ => decide
+  | 11, _, _ => decide
+  | 12, _, _ => decide
+  | 13, _, _ => decide
+  | 14, _, _ => decide
+  | 15, _, _ => decide
+  | 16, _, _ => decide
+  | 17, _, _ => decide
+  | 18, _, _ => decide
+  | 0, h, _ => omega
+  | _ + 19, _, h => omega
+
 /-- Converts into a unit, rounding the amount to `scale` decimals by `mode`, with no bound on `scale`: see
 `convertRounded`. -/
-def convertRoundedWithin (q : Quantity k κ) (u : QUnit k) (scale : Nat) (mode : RoundingMode) : Quantity k κ :=
-  (make (Decimal.make (roundRat (q.value / u.1.factor * (10 : Rat) ^ scale) mode) (-(scale : Int))) u).adopt
+@[no_expose] def convertRoundedWithin (q : Quantity k κ) (u : QUnit k) (scale : Nat) (mode : RoundingMode) : Quantity k κ :=
+  match q with
+  | .mkSmall uq mq eq _ _ _ _ =>
+    if uq.pow10 ≠ notPow10 ∧ u.1.pow10 ≠ notPow10 ∧ scale ≤ 18 ∧
+        (-4000000000000000000 : Int64) ≤ mq ∧ mq ≤ (4000000000000000000 : Int64) then
+      let shift : Int := eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + (scale : Int)
+      if -18 ≤ shift ∧ shift < 0 then
+        let k' := (-shift).toNat
+        let p : Int64 := (pow10U64Q k').toInt64
+        let r : Int64 := roundInt64Div mq p mode
+        (makeSmallFast r (Int32.ofInt (-(scale : Int))) u).adopt
+      else
+        (make (Decimal.make (roundRat (q.value / u.1.factor * (10 : Rat) ^ scale) mode) (-(scale : Int))) u).adopt
+    else
+      (make (Decimal.make (roundRat (q.value / u.1.factor * (10 : Rat) ^ scale) mode) (-(scale : Int))) u).adopt
+  | .mkBig .. =>
+    (make (Decimal.make (roundRat (q.value / u.1.factor * (10 : Rat) ^ scale) mode) (-(scale : Int))) u).adopt
+
+private theorem convertRoundedWithin_value (q : Quantity k κ) (u : QUnit k) (scale : Nat) (mode : RoundingMode) :
+    (q.convertRoundedWithin u scale mode).value =
+      (roundRat (q.value / u.1.factor * (10 : Rat) ^ scale) mode : Rat) * (10 : Rat) ^ (-(scale : Int)) * u.1.factor := by
+  match q with
+  | .mkBig .. => simp [convertRoundedWithin, value_adopt, value_make, Decimal.val_make]
+  | .mkSmall uq mq eq hdim hins hze hnt =>
+    unfold convertRoundedWithin; dsimp only; split
+    · rename_i h
+      split
+      · rename_i hs
+        have ⟨hfuq, _, _⟩ := uq.pow10_spec h.1
+        have ⟨hfu, _, _⟩ := u.1.pow10_spec h.2.1
+        have hk1 : 1 ≤ (-(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale)).toNat := by omega
+        have hk2 : (-(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale)).toNat ≤ 18 := by omega
+        have ⟨hp_eq, hp_b1, hp_b2⟩ := pow10U64Q_toInt64 _ hk1 hk2
+        have hm_b : -4000000000000000000 ≤ mq.toInt ∧ mq.toInt ≤ 4000000000000000000 :=
+          ⟨Int64.le_iff_toInt_le.mp h.2.2.2.1, Int64.le_iff_toInt_le.mp h.2.2.2.2⟩
+        have hrr := roundInt64Div_eq_roundRat mq _ mode hm_b ⟨hp_b1, hp_b2⟩
+        have hsc : (Int32.ofInt (-(scale : Int))).toInt = -(scale : Int) := by
+          have : scale ≤ 18 := h.2.2.1
+          rw [Int32.toInt_ofInt]; exact bmod32_eq (by omega) (by omega)
+        rw [value_adopt, makeSmallFast_value, hrr, hsc, hp_eq]
+        have hrat_eq : (mq.toInt : Rat) / (((10 : Int) ^ (-(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale)).toNat : Int) : Rat) =
+            (Quantity.mkSmall uq mq eq hdim hins hze hnt : Quantity k κ).value / u.1.factor * (10 : Rat) ^ scale := by
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfuq, hfu]
+          have h10k : (((10 : Int) ^ (-(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale)).toNat : Int) : Rat) =
+              (10 : Rat) ^ ((-(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale)).toNat : Int) := by
+            push_cast; rw [Rat.zpow_natCast]
+          rw [h10k, show ((-(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale)).toNat : Int) =
+            -(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale) by omega]
+          rw [Rat.div_def, ← Rat.zpow_neg, Int.neg_neg, Rat.div_def, ← Rat.zpow_neg, ← Rat.zpow_natCast]
+          have hne : (10 : Rat) ^ u.1.pow10.toInt ≠ 0 := Rat.ne_of_gt (Rat.zpow_pos (by decide : (0 : Rat) < 10))
+          rw [show eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale =
+            eq.toInt + uq.pow10.toInt + (-u.1.pow10.toInt) + ↑scale by omega]
+          rw [ten_zpow_add, ten_zpow_add, ten_zpow_add]
+          grind
+        rw [hrat_eq]
+      · simp [value_adopt, value_make, Decimal.val_make]
+    · simp [value_adopt, value_make, Decimal.val_make]
 
 /-- Converts into a unit, rounding the amount to `scale` decimals by `mode`: `outOfRange` past `maxScale`. -/
 def convertRounded (q : Quantity k κ) (u : QUnit k) (scale : Nat) (mode : RoundingMode) : Outcome (Quantity k κ) :=
@@ -941,8 +1394,7 @@ theorem convertRounded_within (q : Quantity k κ) (u : QUnit k) (scale : Nat) (m
     q.value - (q.convertRoundedWithin u scale mode).value < u.1.factor / (10 : Rat) ^ scale := by
   have hf := u.1.pos; have hp := ten_pow_pos scale
   have ⟨h1, h2⟩ := roundRat_within (q.value / u.1.factor * (10 : Rat) ^ scale) mode
-  simp only [convertRoundedWithin, value_adopt, value_make, Decimal.val_make]
-  rw [Rat.zpow_neg, Rat.zpow_natCast]
+  rw [convertRoundedWithin_value, Rat.zpow_neg, Rat.zpow_natCast]
   generalize roundRat (q.value / u.1.factor * (10 : Rat) ^ scale) mode = n at h1 h2 ⊢
   have hne := Rat.ne_of_gt hp; have hfne := Rat.ne_of_gt hf
   -- |n/10^s·f - v| < f/10^s  ⇔  |n - v/f·10^s| < 1
@@ -1684,7 +2136,7 @@ def divide (x : Quantity a κ₁) (y : Quantity b κ₂) : Outcome (Quantity (a.
   if y.amount.val = 0 then .error .divisionByZero else
   let s := split (x.amount.val / y.amount.val)
   .ok (make s.1 ⟨(x.unit.div y.unit).times s.2,
-    by simp [QUnit'.times, QUnit'.div, Dimension.div, x.dimension_eq, y.dimension_eq]⟩)
+    by simp [QUnit'.times, QUnit'.div_dimension, x.dimension_eq, y.dimension_eq]⟩)
 
 theorem value_zero_iff (y : Quantity b κ₂) : y.value = 0 ↔ y.amount.val = 0 := by
   have hf := Rat.ne_of_gt y.unit.pos
@@ -1701,7 +2153,7 @@ theorem divide_value {x : Quantity a κ₁} {y : Quantity b κ₂} {r} (h : divi
     simp only [Except.ok.injEq] at h; subst h
     have hs := split_val (x.amount.val / y.amount.val)
     have := Rat.ne_of_gt y.unit.pos
-    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div, QUnit'.mul_factor, QUnit'.inv_factor, QUnit'.ofFactor_factor]
+    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div_factor, QUnit'.ofFactor_factor]
     generalize split (x.amount.val / y.amount.val) = p at *
     obtain ⟨d, f⟩ := p
     simp only at hs ⊢

@@ -208,7 +208,21 @@ def QUnit'.inv (a : QUnit') : QUnit' :=
   unfold QUnit'.inv; split
   · rename_i ha; rw [QUnit'.factor_eq_one_of_pow10_zero ha]; grind
   · rfl
-def QUnit'.div (a b : QUnit') : QUnit' := a.mul b.inv
+def QUnit'.div (a b : QUnit') : QUnit' :=
+  if a.pow10 = 0 ∧ b.pow10 = 0 then
+    ⟨a.dimension.div b.dimension, 1, by decide, 0, 1, by decide, by decide⟩
+  else
+    QUnit'.ofFactor (a.dimension.div b.dimension) (a.factor / b.factor) (by
+      rw [Rat.div_def]; exact Rat.mul_pos a.pos (Rat.inv_pos.2 b.pos))
+
+@[simp] theorem QUnit'.div_dimension (a b : QUnit') : (a.div b).dimension = a.dimension.div b.dimension := by
+  unfold QUnit'.div; split <;> rfl
+
+@[simp] theorem QUnit'.div_factor (a b : QUnit') : (a.div b).factor = a.factor / b.factor := by
+  unfold QUnit'.div; split
+  · rename_i h
+    rw [QUnit'.factor_eq_one_of_pow10_zero h.1, QUnit'.factor_eq_one_of_pow10_zero h.2]; grind
+  · rfl
 def QUnit'.one : QUnit' := QUnit'.base Dimension.one
 instance : Mul QUnit' := ⟨QUnit'.mul⟩
 instance : Div QUnit' := ⟨QUnit'.div⟩

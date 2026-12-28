@@ -509,12 +509,53 @@ theorem Dimension.exp_zpow (a : Dimension) (n : Int) (x : String) : (a.zpow n).e
   · subst_vars; simp [Dimension.exp_one]
   · exact expOf_map_mul n _ x
 
-/-- A quotient (`Cents/Poste`). -/
-def Dimension.div (a b : Dimension) : Dimension := a.mul b.inv
+/-- A quotient (`Cents/Poste`), with zero-`inv` fast path for 1-entry dimensions (`L / T`, `m / s`, `km / h`). -/
+def Dimension.div (a b : Dimension) : Dimension :=
+  match ha : a.entries, hb : b.entries with
+  | [(k1, e1)], [(k2, e2)] =>
+    if h12 : k1 = k2 then
+      if hz : e1 - e2 = 0 then Dimension.one
+      else Dimension.ofCanon [(k1, e1 - e2)] ⟨List.pairwise_singleton _ _, by simp [hz]⟩
+    else if hlt : strLtFast k1 k2 = true then
+      let hlt' : k1 < k2 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hlt)
+      let he1 : e1 ≠ 0 := a.canon.2 (k1, e1) (by simp [ha])
+      let he2 : -e2 ≠ 0 := by have := b.canon.2 (k2, e2) (by simp [hb]); omega
+      Dimension.ofCanon [(k1, e1), (k2, -e2)]
+        ⟨by simp [List.pairwise_cons, hlt'], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he1; simp only [List.mem_singleton] at hp; subst hp; exact he2⟩
+    else
+      let hgt : k2 < k1 := by
+        have hnot : ¬ (k1 < k2) := fun h => hlt (by rw [strLtFast_eq]; exact decide_eq_true h)
+        rcases str_trichotomy k1 k2 with h | h | h
+        · exact absurd h hnot
+        · exact absurd h h12
+        · exact h
+      let he1 : e1 ≠ 0 := a.canon.2 (k1, e1) (by simp [ha])
+      let he2 : -e2 ≠ 0 := by have := b.canon.2 (k2, e2) (by simp [hb]); omega
+      Dimension.ofCanon [(k2, -e2), (k1, e1)]
+        ⟨by simp [List.pairwise_cons, hgt], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he2; simp only [List.mem_singleton] at hp; subst hp; exact he1⟩
+  | _, _ => a.mul b.inv
+
+theorem Dimension.exp_div (a b : Dimension) (x : String) : (a.div b).exp x = a.exp x - b.exp x := by
+  unfold Dimension.div
+  split
+  · rename_i k1 e1 k2 e2 ha hb
+    split
+    · rename_i h12; subst h12
+      split
+      · rename_i hz
+        simp only [Dimension.exp, Dimension.one, Dimension.ofCanon, ha, hb, expOf]
+        split <;> omega
+      · simp only [Dimension.exp, Dimension.ofCanon, ha, hb, expOf]
+        split <;> omega
+    · rename_i h12
+      split <;> (
+        simp only [Dimension.exp, Dimension.ofCanon, ha, hb, expOf]
+        by_cases hx1 : k1 = x <;> by_cases hx2 : k2 = x <;> simp_all <;> omega)
+  · simp [Dimension.exp_mul, Dimension.exp_inv]; omega
 
 /-- **Cancellation**: `Poste · Cents/Poste = Cents` (the case the user's design is for). -/
 theorem Dimension.mul_div_cancel (a b : Dimension) : b.mul (a.div b) = a :=
-  Dimension.ext' fun x => by simp [Dimension.div, Dimension.exp_mul, Dimension.exp_inv]; omega
+  Dimension.ext' fun x => by simp [Dimension.exp_div, Dimension.exp_mul]; omega
 
 /-- **Equality in one comparison when dimensions differ**: different hashes are different dimensions (`hash_eq`); equal hashes
 compare the entries. -/

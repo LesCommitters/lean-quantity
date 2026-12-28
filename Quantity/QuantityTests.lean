@@ -17,8 +17,8 @@ def show' (x : Quantity k) : String := s!"{x.amount} {x.unit}"
 def showO (x : Outcome (Quantity k)) : String := match x with | .ok v => show' v | .error e => toString e
 
 -- 90 km/h is exactly 25 m/s; one minute in hours has no finite decimal
-def kmh : QUnit (mK.div sK) := ⟨km.1.div hour.1, by simp [km, hour, QUnit'.div, QUnit'.decimal, Dimension.div]⟩
-def ms : QUnit (mK.div sK) := ⟨m.1.div s.1, by simp [m, s, QUnit'.div, QUnit'.base, Dimension.div]⟩
+def kmh : QUnit (mK.div sK) := ⟨km.1.div hour.1, by simp [km, hour, QUnit'.div_dimension, QUnit'.decimal]⟩
+def ms : QUnit (mK.div sK) := ⟨m.1.div s.1, by simp [m, s, QUnit'.div_dimension, QUnit'.base]⟩
 #guard showO ((q 90 0 kmh).convert ms) == "25 m·s^-1"
 #guard showO ((q 1 0 minute).convert hour) == "non-terminating"
 #guard ((q 1 0 minute).convertRounded hour 4 .halfEven).toOption.map show' == some "0.0167 s×3600"
