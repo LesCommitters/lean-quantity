@@ -1963,7 +1963,7 @@ def Codec.fastBaseTable (fb : Std.HashMap (Dimension × Option String) String) :
   let mut keys : Array UInt64 := Array.replicate 256 0
   let mut vals : Array (Option (Dimension × Option String × String × Nat)) := Array.replicate 256 none
   for ((d, kd), sym) in fb.toList do
-    let h := mixHash d.hash (hash kd)
+    let h : UInt64 := match kd with | none => d.hash | some s => mixHash d.hash (hash s)
     let pk := if h == 0 then 1 else h
     let s0 := ((pk ^^^ (pk >>> 16)) &&& 255).toNat
     if keys[s0]! == 0 then
@@ -2168,7 +2168,7 @@ def Compiled.encode (c : @& Compiled) (x : @& Quantity k κ) : Except WriteReaso
   if !c.fastBase.isEmpty then
     let d := u.dimension
     let kd := x.kind
-    let h := mixHash d.hash (hash kd)
+    let h : UInt64 := match kd with | none => d.hash | some s => mixHash d.hash (hash s)
     let pk := if h == 0 then 1 else h
     let s0 := ((pk ^^^ (pk >>> 16)) &&& 255).toNat
     let slot :=

@@ -254,20 +254,95 @@ theorem merge_canon : ∀ (xs ys : List (String × Int)), Canon xs → Canon ys 
           · exact ih.2 p hp
   termination_by xs ys => xs.length + ys.length
 
+private theorem utf8EncodeChar_len_pos (c : Char) : 1 ≤ (String.utf8EncodeChar c).length := by
+  dsimp only [String.utf8EncodeChar]
+  split
+  · simp
+  · split
+    · simp
+    · split <;> simp
+
+private theorem one_byte_eq (s : String) (h : s.utf8ByteSize = 1) :
+    ∃ c : Char, s.toList = [c] ∧ c.val.toNat = (s.getUTF8Byte ⟨0⟩ (by change 0 < s.utf8ByteSize; omega)).toNat := by
+  have heq : s.toByteArray = s.toList.utf8Encode := by
+    conv => lhs; rw [← String.ofList_toList (s := s)]
+    exact String.toByteArray_ofList
+  have hsz : s.toList.utf8Encode.size = 1 := by rw [← heq]; exact h
+  cases hl : s.toList with
+  | nil => simp [hl, List.utf8Encode] at hsz
+  | cons c rest =>
+    cases rest with
+    | nil =>
+      refine ⟨c, rfl, ?_⟩
+      simp only [String.getUTF8Byte]
+      have hba : s.toByteArray = (String.utf8EncodeChar c).toByteArray := by
+        rw [heq, hl]; simp [List.utf8Encode]
+      have hlen : (String.utf8EncodeChar c).length = 1 := by
+        rw [hl] at hsz; simpa [List.utf8Encode] using hsz
+      dsimp only [String.utf8EncodeChar] at hlen hba
+      split at hlen
+      · rename_i hlt
+        simp only [hlt, ↓reduceIte] at hba
+        have hb0 : s.toByteArray[0]'(by change 0 < s.utf8ByteSize; omega) = UInt8.ofNat c.val.toNat := by
+          simp [hba]
+        rw [hb0, UInt8.toNat_ofNat']; omega
+      · split at hlen
+        · simp at hlen
+        · split at hlen <;> simp at hlen
+    | cons c2 rest2 =>
+      rw [hl] at hsz
+      simp only [List.utf8Encode, List.size_toByteArray, List.length_flatMap, List.map_cons, List.sum_cons] at hsz
+      have h1 := utf8EncodeChar_len_pos c
+      have h2 := utf8EncodeChar_len_pos c2
+      omega
+
+/-- Fast 1-byte ASCII string comparison (avoids external `lean_string_lt` on `"m"`, `"s"`, `"g"`, `"h"`, etc.). -/
+@[inline] def strLtFast (a b : @& String) : Bool :=
+  if ha : a.utf8ByteSize = 1 then
+    if hb : b.utf8ByteSize = 1 then
+      a.getUTF8Byte ⟨0⟩ (by change 0 < a.utf8ByteSize; omega) < b.getUTF8Byte ⟨0⟩ (by change 0 < b.utf8ByteSize; omega)
+    else decide (a < b)
+  else decide (a < b)
+
+private theorem strLtFast_eq (a b : String) : strLtFast a b = decide (a < b) := by
+  unfold strLtFast
+  split
+  · rename_i ha
+    split
+    · rename_i hb
+      obtain ⟨ca, hca, hna⟩ := one_byte_eq a ha
+      obtain ⟨cb, hcb, hnb⟩ := one_byte_eq b hb
+      have hlt : (a < b) ↔ (ca.val.toNat < cb.val.toNat) := by
+        change a.toList < b.toList ↔ _
+        rw [hca, hcb]
+        constructor
+        · intro h; cases h with
+          | rel h => exact UInt32.lt_iff_toNat_lt.mp h
+          | cons h => cases h
+        · intro h; exact List.Lex.rel (UInt32.lt_iff_toNat_lt.mpr h)
+      have hblt : (a.getUTF8Byte ⟨0⟩ (by change 0 < a.utf8ByteSize; omega) < b.getUTF8Byte ⟨0⟩ (by change 0 < b.utf8ByteSize; omega)) ↔
+          (ca.val.toNat < cb.val.toNat) := by
+        rw [UInt8.lt_iff_toNat_lt, ← hna, ← hnb]
+      exact decide_eq_decide.mpr (hblt.trans hlt.symm)
+    · rfl
+  · rfl
+
 /-- **The product of two dimensions**: exponents add (`expOf_merge`), the result canonical (`merge_canon`).
-Fast O(1) XOR-hash path for disjoint single-entry dimensions (`m * s`, `kg * m`, etc.). -/
+Fast O(1) XOR-hash + 1-byte ASCII path for disjoint single-entry dimensions (`m * s`, `kg * m`, etc.). -/
 def Dimension.mul (a b : @& Dimension) : Dimension :=
   match a, b with
   | ⟨[p], ha, hha, heha⟩, ⟨[q], hb, hhb, hehb⟩ =>
-    if hpq : p.1 < q.1 then
+    if hpq : strLtFast p.1 q.1 = true then
+      have hpq' : p.1 < q.1 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hpq)
       ⟨p :: [q],
-       ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hpq; cases hr), hb.1⟩,
+       ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hpq'; cases hr), hb.1⟩,
         fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact ha.2 _ (List.mem_cons_self ..); exact hb.2 r hr)⟩,
        hha ^^^ hhb,
        by rw [heha, hehb, entriesHash_pair]⟩
-    else if hqp : q.1 < p.1 then
+    else if hqp : strLtFast q.1 p.1 = true then
+      have hqp' : q.1 < p.1 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hqp)
       ⟨q :: [p],
-       ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hqp; cases hr), ha.1⟩,
+       ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hqp'; cases hr), ha.1⟩,
         fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hb.2 _ (List.mem_cons_self ..); exact ha.2 r hr)⟩,
        hha ^^^ hhb,
        by rw [heha, hehb, entriesHash_pair, UInt64.xor_comm]⟩
