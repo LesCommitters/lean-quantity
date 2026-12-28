@@ -2045,79 +2045,91 @@ def isCleanShortSym (t : @& String) (j : Nat) : Bool :=
   else true
 termination_by t.utf8ByteSize - j
 
-/-- Finish fast ASCII decode: strip trailing zeros in registers, look up 64-slot short-symbol table,
-construct `Quantity.mkSmall` directly (ZERO `Prod`, ZERO `Nat`, ZERO `Int`, ZERO `Decimal`, ZERO `adopt`). -/
-def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (mant : UInt64) (exp : Int32) : Option Decoded :=
+/-- Single-pass symbol cleanliness check + little-endian 8-byte `UInt64` packer (returns `0` if invalid char). -/
+def packCleanShortSym (t : @& String) (j : Nat) (acc : UInt64) (shift : UInt64) : UInt64 :=
+  if h : j < t.utf8ByteSize then
+    let ch := t.getUTF8Byte ⟨j⟩ h
+    if ch == 47 || ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then
+      0
+    else packCleanShortSym t (j + 1) (acc ||| (ch.toUInt64 <<< shift)) (shift + 8)
+  else acc
+termination_by t.utf8ByteSize - j
+
+/-- Finish fast ASCII decode directly into `Except ReadReason Decoded` (zero `Option.some`, single-pass symbol pack). -/
+def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (mant : UInt64) (exp : Int32) : Except ReadReason Decoded :=
   let len := t.utf8ByteSize
   let n := c.codec.style
   let signedM : Int64 := if neg then -mant.toInt64 else mant.toInt64
   if i == len then
-    if !n.read.unitless then none
-    else some ⟨Dimension.one, none, Quantity.makeSmallFast signedM exp ⟨QUnit'.one, rfl⟩⟩
+    if !n.read.unitless then readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+    else .ok ⟨Dimension.one, none, Quantity.makeSmallFast signedM exp ⟨QUnit'.one, rfl⟩⟩
   else if hSp : i < len then
-    if t.getUTF8Byte ⟨i⟩ hSp != 32 then none
+    if t.getUTF8Byte ⟨i⟩ hSp != 32 then readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
     else
       let symStart := i + 1
-      if symStart ≥ len then none
+      if symStart ≥ len then readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
       else
         let symLen := len - symStart
-        if symLen ≤ 8 && c.shortKeys.size == 64 && isCleanShortSym t symStart then
-          let pk := packShortSym t symStart len (Nat.le_refl _)
-          let slot := shortSymSlot pk
-          if hsk : slot < c.shortKeys.size then
-            if c.shortKeys[slot] == pk then
-              if hsv : slot < c.shortVals.size then
-                match c.shortVals[slot] with
-                | some (u, none) =>
-                  some ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
-                | some (u, some s) =>
-                  some ⟨u.dimension, some s, (Quantity.makeSmallFast signedM exp ⟨u, rfl⟩).adopt⟩
-                | none => readSimpleFast c.codec.vocabulary n c.units t c.shortKeys c.shortVals
-              else readSimpleFast c.codec.vocabulary n c.units t c.shortKeys c.shortVals
-            else readSimpleFast c.codec.vocabulary n c.units t c.shortKeys c.shortVals
-          else readSimpleFast c.codec.vocabulary n c.units t c.shortKeys c.shortVals
-        else readSimpleFast c.codec.vocabulary n c.units t c.shortKeys c.shortVals
-  else none
+        if symLen ≤ 8 && c.shortKeys.size == 64 then
+          let pk := packCleanShortSym t symStart 0 0
+          if pk != 0 then
+            let slot := shortSymSlot pk
+            if hsk : slot < c.shortKeys.size then
+              if c.shortKeys[slot] == pk then
+                if hsv : slot < c.shortVals.size then
+                  match c.shortVals[slot] with
+                  | some (u, none) =>
+                    .ok ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
+                  | some (u, some s) =>
+                    .ok ⟨u.dimension, some s, (Quantity.makeSmallFast signedM exp ⟨u, rfl⟩).adopt⟩
+                  | none => readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+                else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+              else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+            else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+          else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+        else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+  else readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
 
-/-- Tail-recursive trailing-zero strip into `finishFastDecode` (zero `Prod` allocation). -/
-def stripAndFinishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (mant : UInt64) (exp : Int32) (fuel : Nat) : Option Decoded :=
+/-- Tail-recursive trailing-zero strip into `finishFastDecode` (zero `Prod`, zero `Option`). -/
+def stripAndFinishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (mant : UInt64) (exp : Int32) (fuel : Nat) : Except ReadReason Decoded :=
   match fuel with
   | 0 => finishFastDecode c t neg i mant exp
   | fuel + 1 =>
     if mant % 10 == 0 then stripAndFinishFastDecode c t neg i (mant / 10) (exp + Decimal.i32One) fuel
     else finishFastDecode c t neg i mant exp
 
-/-- Tail-recursive fractional digit scanner into `finishFastDecode` (zero `Prod` allocation). -/
-def scanFracFastDecode (c : @& Compiled) (t : @& String) (intDigits : Nat) (fracStart : Nat) (neg : Bool) (i : Nat) (mant : UInt64) : Option Decoded :=
+/-- Tail-recursive fractional digit scanner into `finishFastDecode` (zero `Prod`, zero `Option`). -/
+def scanFracFastDecode (c : @& Compiled) (t : @& String) (intDigits : Nat) (fracStart : Nat) (neg : Bool) (i : Nat) (mant : UInt64) : Except ReadReason Decoded :=
   if h : i < t.utf8ByteSize then
     let ch := t.getUTF8Byte ⟨i⟩ h
     if ch ≥ 48 && ch ≤ 57 then
       scanFracFastDecode c t intDigits fracStart neg (i + 1) (mant * 10 + (ch - 48).toUInt64)
     else
       let fc := i - fracStart
-      if fc == 0 || intDigits + fc > 18 then none
+      if fc == 0 || intDigits + fc > 18 then readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units t c.shortKeys c.shortVals
       else
         let exp := -(fc.toInt32)
         if mant != 0 && mant % 10 == 0 then stripAndFinishFastDecode c t neg i mant exp 19
         else finishFastDecode c t neg i mant exp
   else
     let fc := i - fracStart
-    if fc == 0 || intDigits + fc > 18 then none
+    if fc == 0 || intDigits + fc > 18 then readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units t c.shortKeys c.shortVals
     else
       let exp := -(fc.toInt32)
       if mant != 0 && mant % 10 == 0 then stripAndFinishFastDecode c t neg i mant exp 19
       else finishFastDecode c t neg i mant exp
 termination_by t.utf8ByteSize - i
 
-/-- Tail-recursive integer digit scanner into `scanFracFastDecode` / `finishFastDecode` (zero `Prod` allocation). -/
-def scanIntFastDecode (c : @& Compiled) (t : @& String) (i0 : Nat) (fch : UInt8) (neg : Bool) (i : Nat) (mant : UInt64) : Option Decoded :=
+/-- Tail-recursive integer digit scanner into `scanFracFastDecode` / `finishFastDecode` (zero `Prod`, zero `Option`). -/
+def scanIntFastDecode (c : @& Compiled) (t : @& String) (i0 : Nat) (fch : UInt8) (neg : Bool) (i : Nat) (mant : UInt64) : Except ReadReason Decoded :=
   if h : i < t.utf8ByteSize then
     let ch := t.getUTF8Byte ⟨i⟩ h
     if ch ≥ 48 && ch ≤ 57 then
       scanIntFastDecode c t i0 fch neg (i + 1) (mant * 10 + (ch - 48).toUInt64)
     else
       let intDigits := i - i0
-      if intDigits > 18 || (!c.codec.style.read.leadingZeros && intDigits > 1 && fch == 48) then none
+      if intDigits > 18 || (!c.codec.style.read.leadingZeros && intDigits > 1 && fch == 48) then
+        readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units t c.shortKeys c.shortVals
       else if ch == c.decByte then
         scanFracFastDecode c t intDigits (i + 1) neg (i + 1) mant
       else
@@ -2125,30 +2137,31 @@ def scanIntFastDecode (c : @& Compiled) (t : @& String) (i0 : Nat) (fch : UInt8)
         else finishFastDecode c t neg i mant Decimal.i32Zero
   else
     let intDigits := i - i0
-    if intDigits > 18 || (!c.codec.style.read.leadingZeros && intDigits > 1 && fch == 48) then none
+    if intDigits > 18 || (!c.codec.style.read.leadingZeros && intDigits > 1 && fch == 48) then
+      readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units t c.shortKeys c.shortVals
     else
       if mant != 0 && mant % 10 == 0 then stripAndFinishFastDecode c t neg i mant Decimal.i32Zero 19
       else finishFastDecode c t neg i mant Decimal.i32Zero
 termination_by t.utf8ByteSize - i
 
-/-- Zero-`Nat`, zero-`Int`, zero-`Decimal`, zero-`Prod`, zero-`while`, zero-RC fast ASCII decode directly on `Compiled`. -/
-def readSimpleFastCompiled (c : @& Compiled) (t : @& String) : Option Decoded :=
-  if !c.canFastRead then none
+/-- Zero-`Nat`, zero-`Int`, zero-`Decimal`, zero-`Prod`, zero-`Option`, zero-`while`, zero-RC fast ASCII decode. -/
+def Compiled.decode (c : @& Compiled) (text : @& String) : Except ReadReason Decoded :=
+  if !c.canFastRead then readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units text c.shortKeys c.shortVals
   else
-    let len := t.utf8ByteSize
+    let len := text.utf8ByteSize
     let n := c.codec.style
-    if len == 0 || len > n.read.maximumLength then none
+    if len == 0 || len > n.read.maximumLength then readTextWith c.codec.vocabulary n c.exact c.folded c.units text c.shortKeys c.shortVals
     else if hzero : 0 < len then
-      let b0 := t.getUTF8Byte ⟨0⟩ hzero
+      let b0 := text.getUTF8Byte ⟨0⟩ hzero
       let neg := b0 == 45
       let i0 : Nat := if b0 == 45 || b0 == 43 then 1 else 0
-      if b0 == 43 && !n.read.plus then none
+      if b0 == 43 && !n.read.plus then readTextWith c.codec.vocabulary n c.exact c.folded c.units text c.shortKeys c.shortVals
       else if h0 : i0 < len then
-        let fch := t.getUTF8Byte ⟨i0⟩ h0
-        if fch < 48 || fch > 57 then none
-        else scanIntFastDecode c t i0 fch neg (i0 + 1) (fch - 48).toUInt64
-      else none
-    else none
+        let fch := text.getUTF8Byte ⟨i0⟩ h0
+        if fch < 48 || fch > 57 then readTextWith c.codec.vocabulary n c.exact c.folded c.units text c.shortKeys c.shortVals
+        else scanIntFastDecode c text i0 fch neg (i0 + 1) (fch - 48).toUInt64
+      else readTextWith c.codec.vocabulary n c.exact c.folded c.units text c.shortKeys c.shortVals
+    else readTextWith c.codec.vocabulary n c.exact c.folded c.units text c.shortKeys c.shortVals
 
 def Compiled.encode (c : @& Compiled) (x : @& Quantity k κ) : Except WriteReason String := do
   let u := x.unit
@@ -2167,23 +2180,14 @@ def Compiled.encode (c : @& Compiled) (x : @& Quantity k κ) : Except WriteReaso
       if c.fastBaseKeys[slot] == pk then
         if hfv : slot < c.fastBaseVals.size then
           if let some (d', kd', sym, symLen) := c.fastBaseVals[slot] then
-            if d' == d && kd' == kd then
-              let maxLen := c.codec.style.read.maximumLength
-              let p10 := u.pow10
-              if p10 != notPow10 && x.isSmall then
-                let m := x.smallMantissa
-                let e := if m == Decimal.i64Zero then Decimal.i32Zero else x.smallExp + p10.toInt32
-                let text := formatSmallWithSym m e sym symLen maxLen
-                if !text.isEmpty then return text
+            if d'.fastEq d && kd' == kd then
+              let text := x.encodeSmallBase sym symLen c.codec.style.read.maximumLength
+              if !text.isEmpty then return text
     if let some sym := c.fastBase.get? (d, kd) then
       let maxLen := c.codec.style.read.maximumLength
-      let p10 := u.pow10
-      if p10 != notPow10 && x.isSmall then
-        let m := x.smallMantissa
-        let e := if m == Decimal.i64Zero then Decimal.i32Zero else x.smallExp + p10.toInt32
-        let text := formatSmallWithSym m e sym sym.length maxLen
-        if !text.isEmpty then return text
-      let a : Rat := if p10 == 0 then x.amount.val else x.value
+      let text := x.encodeSmallBase sym sym.length maxLen
+      if !text.isEmpty then return text
+      let a : Rat := if u.pow10 == 0 then x.amount.val else x.value
       if a.den == 1 then
         let text := s!"{a.num} {sym}"
         if text.length ≤ maxLen then return text
@@ -2195,11 +2199,6 @@ def Compiled.encode (c : @& Compiled) (x : @& Quantity k κ) : Except WriteReaso
           if text.length ≤ maxLen then return text
   writeTextWith c.codec.vocabulary c.codec.style u.dimension x.value x.kind
     c.codec.vocabulary false c.codec.style c.names c.exact c.folded c.units c.baseNames
-
-def Compiled.decode (c : @& Compiled) (text : @& String) : Except ReadReason Decoded :=
-  match readSimpleFastCompiled c text with
-  | some d => .ok d
-  | none => readTextWith c.codec.vocabulary c.codec.style c.exact c.folded c.units text c.shortKeys c.shortVals
 
 /-- **Reads a quantity of a dimension**: refused when the text is of another. -/
 def decodeAs (c : Codec) (k : Dimension) (text : String) : Except String (Quantity.AnyKind k) := do

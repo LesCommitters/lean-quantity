@@ -621,6 +621,48 @@ def i32Nine : Int32 := 9
 @[simp] theorem i32One_eq : i32One = 1 := rfl
 @[simp] theorem i32Two_eq : i32Two = 2 := rfl
 @[simp] theorem i32Nine_eq : i32Nine = 9 := rfl
+
+/-- Inline `UInt64` `% 10 ≠ 0` check (compiles to `umulh` magic multiply, zero `lean_int64_mod` / `sdiv`). -/
+@[inline] def notDiv10 (s : Int64) : Bool :=
+  (if s < i64Zero then (-s).toUInt64 else s.toUInt64) % 10 != 0
+
+private theorem int64_toUInt64_toNat_of_nonneg (x : Int64) (h : 0 ≤ x.toInt) : (x.toUInt64.toNat : Int) = x.toInt := by
+  have h1 : x.toInt = x.toBitVec.toInt := rfl
+  have h2 : x.toUInt64.toNat = x.toBitVec.toNat := rfl
+  have hlt := x.toBitVec.isLt
+  rw [h1, BitVec.toInt_eq_toNat_bmod, Int.bmod_def] at h ⊢
+  rw [h2]
+  have hmod : (x.toBitVec.toNat : Int) % (2 ^ 64 : Nat) = (x.toBitVec.toNat : Int) := Int.emod_eq_of_lt (by omega) (by omega)
+  rw [hmod] at h ⊢
+  split at h <;> split <;> omega
+
+theorem notDiv10_spec {s : Int64} (h : notDiv10 s = true) (hlo : smallNegMLim64 ≤ s) : s.toInt % 10 ≠ 0 := by
+  have hlo' : -(4000000000000000000 : Int) ≤ s.toInt := Int64.le_iff_toInt_le.mp hlo
+  have hhi' : s.toInt < 2 ^ 63 := s.toInt_lt
+  unfold notDiv10 at h
+  simp only [bne_iff_ne, ne_eq] at h
+  split at h
+  · rename_i hneg
+    have hlt : s.toInt < 0 := Int64.lt_iff_toInt_lt.mp hneg
+    have hns : (-s).toInt = -s.toInt := by
+      rw [Int64.toInt_neg]; exact bmod64_eq (by omega) (by omega)
+    have hnat : ((-s).toUInt64.toNat : Int) = -s.toInt := by
+      rw [int64_toUInt64_toNat_of_nonneg (-s) (by omega), hns]
+    intro hmod
+    apply h
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_mod]
+    change (-s).toUInt64.toNat % 10 = 0
+    omega
+  · rename_i hneg
+    have hge : 0 ≤ s.toInt := Int64.le_iff_toInt_le.mp (Int64.not_lt.mp hneg)
+    have hnat : (s.toUInt64.toNat : Int) = s.toInt := int64_toUInt64_toNat_of_nonneg s hge
+    intro hmod
+    apply h
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_mod]
+    change s.toUInt64.toNat % 10 = 0
+    omega
 def i64Pow10_1 : Int64 := 10
 def i64Pow10_2 : Int64 := 100
 def i64Pow10_3 : Int64 := 1000

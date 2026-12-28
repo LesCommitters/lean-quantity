@@ -142,6 +142,104 @@ theorem dimension_eq (q : Quantity k κ) : q.unit.dimension = k :=
   | .mkSmall _ _ e _ _ _ _ => e
   | .mkBig .. => Decimal.i32Zero
 
+/-- Push ASCII decimal digits of a `UInt64` into an exclusive `ByteArray`. -/
+@[inline] private def pushUInt64AsciiQ (buf : ByteArray) (n : UInt64) : ByteArray :=
+  if n < 10 then
+    buf.push (n.toUInt8 + 48)
+  else if n < 100 then
+    let buf := buf.push ((n / 10).toUInt8 + 48)
+    buf.push ((n % 10).toUInt8 + 48)
+  else if n < 1000 then
+    let buf := buf.push ((n / 100).toUInt8 + 48)
+    let r := n % 100
+    let buf := buf.push ((r / 10).toUInt8 + 48)
+    buf.push ((r % 10).toUInt8 + 48)
+  else if n < 10000 then
+    let buf := buf.push ((n / 1000).toUInt8 + 48)
+    let r1 := n % 1000
+    let buf := buf.push ((r1 / 100).toUInt8 + 48)
+    let r2 := r1 % 100
+    let buf := buf.push ((r2 / 10).toUInt8 + 48)
+    buf.push ((r2 % 10).toUInt8 + 48)
+  else
+    let rec go (b : ByteArray) (v : UInt64) (fuel : Nat) : ByteArray :=
+      match fuel with
+      | 0 => b
+      | fuel + 1 =>
+        if v < 10 then b.push (v.toUInt8 + 48)
+        else
+          let b := go b (v / 10) fuel
+          b.push ((v % 10).toUInt8 + 48)
+    go buf n 20
+
+private def pushStrBytesRecQ (buf : ByteArray) (s : @& String) (i : Nat) : ByteArray :=
+  if h : i < s.utf8ByteSize then
+    pushStrBytesRecQ (buf.push (s.getUTF8Byte ⟨i⟩ h)) s (i + 1)
+  else buf
+termination_by s.utf8ByteSize - i
+
+@[inline] private def pushStrBytesQ (buf : ByteArray) (s : @& String) : ByteArray :=
+  if h1 : 1 = s.utf8ByteSize then
+    buf.push (s.getUTF8Byte ⟨0⟩ (show 0 < s.utf8ByteSize by omega))
+  else if h2 : 2 = s.utf8ByteSize then
+    let buf := buf.push (s.getUTF8Byte ⟨0⟩ (show 0 < s.utf8ByteSize by omega))
+    buf.push (s.getUTF8Byte ⟨1⟩ (show 1 < s.utf8ByteSize by omega))
+  else
+    pushStrBytesRecQ buf s 0
+
+private def i32Neg1Q : Int32 := -1
+private def i32Neg2Q : Int32 := -2
+
+/-- Single-call fast ASCII encoder for inline `mkSmall` quantities with a `pow10` unit (replaces 4 cross-TU calls
+with 1 match; returns `""` on miss). -/
+@[no_expose] def encodeSmallBase (x : @& Quantity k κ) (sym : @& String) (symLen : Nat) (maxLen : Nat) : String :=
+  match x with
+  | .mkSmall u m e _ _ _ _ =>
+    let p10 := u.pow10
+    if p10 == notPow10 then ""
+    else
+      let effE := if m == Decimal.i64Zero then Decimal.i32Zero else e + p10.toInt32
+      let neg := m < Decimal.i64Zero
+      let am : UInt64 := if neg then (-m).toUInt64 else m.toUInt64
+      if effE == Decimal.i32Zero then
+        let buf := ByteArray.emptyWithCapacity (24 + sym.utf8ByteSize)
+        let buf := if neg then buf.push 45 else buf
+        let buf := pushUInt64AsciiQ buf am
+        let numLen := buf.size
+        if numLen + 1 + symLen ≤ maxLen then
+          let buf := buf.push 32
+          let buf := pushStrBytesQ buf sym
+          String.fromUTF8! buf
+        else ""
+      else if effE == i32Neg1Q then
+        let buf := ByteArray.emptyWithCapacity (26 + sym.utf8ByteSize)
+        let buf := if neg then buf.push 45 else buf
+        let buf := pushUInt64AsciiQ buf (am / 10)
+        let buf := buf.push 46
+        let buf := buf.push ((am % 10).toUInt8 + 48)
+        let numLen := buf.size
+        if numLen + 1 + symLen ≤ maxLen then
+          let buf := buf.push 32
+          let buf := pushStrBytesQ buf sym
+          String.fromUTF8! buf
+        else ""
+      else if effE == i32Neg2Q then
+        let buf := ByteArray.emptyWithCapacity (28 + sym.utf8ByteSize)
+        let buf := if neg then buf.push 45 else buf
+        let buf := pushUInt64AsciiQ buf (am / 100)
+        let f := am % 100
+        let buf := buf.push 46
+        let buf := buf.push ((f / 10).toUInt8 + 48)
+        let buf := buf.push ((f % 10).toUInt8 + 48)
+        let numLen := buf.size
+        if numLen + 1 + symLen ≤ maxLen then
+          let buf := buf.push 32
+          let buf := pushStrBytesQ buf sym
+          String.fromUTF8! buf
+        else ""
+      else ""
+  | .mkBig .. => ""
+
 private def ofDecimal (d : Decimal) (u : QUnit k) : Quantity k κ :=
   match d with
   | .small m e hins hze hnt => .mkSmall u.1 m e u.2 hins hze hnt
@@ -163,15 +261,15 @@ private theorem value_ofDecimal (d : Decimal) (u : QUnit k) : (ofDecimal d u : Q
 @[no_expose] def make (amount : Decimal) (u : QUnit k) : Quantity k := ofDecimal amount u
 
 /-- Direct unboxed constructor for `Quantity k` (no kind) from `(m : Int64, e : Int32)` without allocating a `Decimal`. -/
-@[no_expose] def makeSmallFast (m : Int64) (e : Int32) (u : QUnit k) : Quantity k :=
-  if hm : m = 0 then
-    .mkSmall u.1 0 0 u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
-  else if hok : m % 10 ≠ 0 ∧ smallNegMLim64 ≤ m ∧ m ≤ smallMLim64 ∧ smallNegELim32 ≤ e ∧ e ≤ smallELim32 then
+@[no_expose] def makeSmallFast (m : Int64) (e : Int32) (u : @& QUnit k) : Quantity k :=
+  if hm : m = Decimal.i64Zero then
+    .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+  else if hok : smallNegMLim64 ≤ m ∧ m ≤ smallMLim64 ∧ smallNegELim32 ≤ e ∧ e ≤ smallELim32 ∧ Decimal.notDiv10 m = true then
     .mkSmall u.1 m e u.2
-      ⟨Int64.le_iff_toInt_le.mp hok.2.1, Int64.le_iff_toInt_le.mp hok.2.2.1,
-       Int32.le_iff_toInt_le.mp hok.2.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2.2⟩
+      ⟨Int64.le_iff_toInt_le.mp hok.1, Int64.le_iff_toInt_le.mp hok.2.1,
+       Int32.le_iff_toInt_le.mp hok.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2.1⟩
       (fun h0 => absurd h0 hm)
-      (fun _ => int64_mod10_ne_zero hok.1)
+      (fun _ => Decimal.notDiv10_spec hok.2.2.2.2 hok.1)
   else
     ofDecimal (Decimal.normalize m.toInt e.toInt) u
 
@@ -787,7 +885,7 @@ theorem isDecimal_neg_in {x f : Rat} (hx : IsDecimal (x / f)) : IsDecimal (-x / 
   rw [this]; exact hx.neg
 
 /-- Unboxed `Int64`/`Int32` addition directly into `Quantity.mkSmall` (1 single 28-byte heap allocation,
-zero `Decimal` allocs, zero `adopt`, zero `Rat`, zero `lean_once`). Shared by `add` and `sub`. -/
+zero `Decimal` allocs, zero `adopt`, zero `Rat`, zero `lean_once`, zero `lean_int64_mod`). Shared by `add` and `sub`. -/
 @[inline] private def addSmallCore (u : QUnit k)
     (m1 : Int64) (e1 : Int32) (h1 : InSmall m1.toInt e1.toInt) (hz1 : m1 = 0 → e1 = 0) (hnt1 : m1 ≠ 0 → m1.toInt % 10 ≠ 0)
     (m2 : Int64) (e2 : Int32) (h2 : InSmall m2.toInt e2.toInt) (hz2 : m2 = 0 → e2 = 0) (hnt2 : m2 ≠ 0 → m2.toInt % 10 ≠ 0) :
@@ -796,10 +894,10 @@ zero `Decimal` allocs, zero `adopt`, zero `Rat`, zero `lean_once`). Shared by `a
     let s := m1 + m2
     if hs0 : s = Decimal.i64Zero then
       .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
-    else if hnt : s % Decimal.i64Ten ≠ Decimal.i64Zero ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+    else if hnt : smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 ∧ Decimal.notDiv10 s = true then
       .mkSmall u.1 s e1 u.2
-        ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h1.2.2.1, h1.2.2.2⟩
-        (fun h0 => absurd h0 hs0) (fun _ => int64_mod10_ne_zero hnt.1)
+        ⟨Int64.le_iff_toInt_le.mp hnt.1, Int64.le_iff_toInt_le.mp hnt.2.1, h1.2.2.1, h1.2.2.2⟩
+        (fun h0 => absurd h0 hs0) (fun _ => Decimal.notDiv10_spec hnt.2.2 hnt.1)
     else
       ofDecimal (Decimal.normalize (m1.toInt + m2.toInt) e1.toInt) u
   else if hm1 : m1 = Decimal.i64Zero then
@@ -812,10 +910,10 @@ zero `Decimal` allocs, zero `adopt`, zero `Rat`, zero `lean_once`). Shared by `a
       let s := m1 * Decimal.pow10_64_i32 diff + m2
       if hs0 : s = Decimal.i64Zero then
         .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
-      else if hnt : s % Decimal.i64Ten ≠ Decimal.i64Zero ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+      else if hnt : smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 ∧ Decimal.notDiv10 s = true then
         .mkSmall u.1 s e2 u.2
-          ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h2.2.2.1, h2.2.2.2⟩
-          (fun h0 => absurd h0 hs0) (fun _ => int64_mod10_ne_zero hnt.1)
+          ⟨Int64.le_iff_toInt_le.mp hnt.1, Int64.le_iff_toInt_le.mp hnt.2.1, h2.2.2.1, h2.2.2.2⟩
+          (fun h0 => absurd h0 hs0) (fun _ => Decimal.notDiv10_spec hnt.2.2 hnt.1)
       else
         ofDecimal (Decimal.normalize (m1.toInt * Decimal.intPow10 (e1.toInt - e2.toInt).toNat + m2.toInt) e2.toInt) u
     else
@@ -826,10 +924,10 @@ zero `Decimal` allocs, zero `adopt`, zero `Rat`, zero `lean_once`). Shared by `a
       let s := m1 + m2 * Decimal.pow10_64_i32 diff
       if hs0 : s = Decimal.i64Zero then
         .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
-      else if hnt : s % Decimal.i64Ten ≠ Decimal.i64Zero ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+      else if hnt : smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 ∧ Decimal.notDiv10 s = true then
         .mkSmall u.1 s e1 u.2
-          ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h1.2.2.1, h1.2.2.2⟩
-          (fun h0 => absurd h0 hs0) (fun _ => int64_mod10_ne_zero hnt.1)
+          ⟨Int64.le_iff_toInt_le.mp hnt.1, Int64.le_iff_toInt_le.mp hnt.2.1, h1.2.2.1, h1.2.2.2⟩
+          (fun h0 => absurd h0 hs0) (fun _ => Decimal.notDiv10_spec hnt.2.2 hnt.1)
       else
         ofDecimal (Decimal.normalize (m1.toInt + m2.toInt * Decimal.intPow10 (e2.toInt - e1.toInt).toNat) e1.toInt) u
     else
@@ -1175,8 +1273,8 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
   | .mkSmall ux mx ex hdx h1 _ _, .mkSmall uy my ey hdy h2 _ _ =>
     let u : QUnit' := ux.mul uy
     have hdu : u.dimension = a.mul b := by simp only [u, QUnit'.mul_dimension, hdx, hdy]
-    if hm0 : mx = 0 ∨ my = 0 then
-      .mkSmall u 0 0 hdu (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+    if hm0 : mx = Decimal.i64Zero ∨ my = Decimal.i64Zero then
+      .mkSmall u Decimal.i64Zero Decimal.i32Zero hdu (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
     else if hmul : smallNegMulLim64 ≤ mx ∧ mx ≤ smallMulLim64 ∧ smallNegMulLim64 ≤ my ∧ my ≤ smallMulLim64 then
       let p := mx * my
       let pe := ex + ey
@@ -1187,11 +1285,11 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
                                   ⟨Int64.le_iff_toInt_le.mp hmul.2.2.1, Int64.le_iff_toInt_le.mp hmul.2.2.2⟩
       have hp : p.toInt = mx.toInt * my.toInt := by
         dsimp only [p]; rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
-      if hok : p ≠ 0 ∧ p % 10 ≠ 0 ∧ smallNegELim32 ≤ pe ∧ pe ≤ smallELim32 then
+      if hok : p ≠ Decimal.i64Zero ∧ smallNegELim32 ≤ pe ∧ pe ≤ smallELim32 ∧ Decimal.notDiv10 p = true then
         .mkSmall u p pe hdu
           ⟨by rw [hp]; exact hprod.1, by rw [hp]; exact hprod.2,
-           Int32.le_iff_toInt_le.mp hok.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2⟩
-          (fun h0 => absurd h0 hok.1) (fun _ => int64_mod10_ne_zero hok.2.1)
+           Int32.le_iff_toInt_le.mp hok.2.1, Int32.le_iff_toInt_le.mp hok.2.2.1⟩
+          (fun h0 => absurd h0 hok.1) (fun _ => Decimal.notDiv10_spec hok.2.2.2 (Int64.le_iff_toInt_le.mpr (by rw [hp]; exact hprod.1)))
       else
         ofDecimal (Decimal.normalize (mx.toInt * my.toInt) (ex.toInt + ey.toInt)) ⟨u, hdu⟩
     else
@@ -1207,7 +1305,7 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
       simp only [mul]
       split
       · rename_i hm0
-        rcases hm0 with h0 | h0 <;> (simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, h0]; push_cast; grind)
+        rcases hm0 with h0 | h0 <;> (simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, h0, Decimal.i64Zero_eq]; push_cast; grind)
       · split
         · rename_i _ hmul
           have hpe : (ex + ey).toInt = ex.toInt + ey.toInt := by

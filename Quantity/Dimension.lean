@@ -58,6 +58,22 @@ theorem Dimension.eq_of_entries {a b : Dimension} (h : a.entries = b.entries) : 
   | mk ea ca ha hea => cases b with
     | mk eb cb hb heb => simp only at h; subst h; subst hea; subst heb; rfl
 
+/-- Fast dimension equality: pointer check → cached hash check → 1-entry fast path → full structural fallback. -/
+@[inline] def Dimension.fastEq (a b : @& Dimension) : Bool :=
+  withPtrEq a b (fun _ =>
+    if a.hash != b.hash then false
+    else match a.entries, b.entries with
+      | [(s1, e1)], [(s2, e2)] => s1 == s2 && e1 == e2
+      | es1, es2 => es1 == es2) (by
+    intro hab; subst hab
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    cases a.entries with
+    | nil => simp
+    | cons p ps =>
+      cases ps with
+      | nil => simp
+      | cons q qs => simp)
+
 /-- A name's exponent in a raw entry list (0 when absent). -/
 def expOf : List (String × Int) → String → Int
   | [], _ => 0

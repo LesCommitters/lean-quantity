@@ -8,6 +8,7 @@ import Quantity.Unit
 import Quantity.Intern
 import Quantity.UnitTests
 import Quantity.Quantity
+import Quantity.Fast
 import Quantity.Series
 import Quantity.QuantityTests
 import Quantity.Share
