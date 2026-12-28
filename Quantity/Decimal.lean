@@ -231,7 +231,24 @@ theorem isDecimal_iff (r : Rat) : IsDecimal r ↔ (decimalForm? r).isSome := by
     | none => rw [e] at h; simp at h
     | some p => exact ⟨p.1, p.2, decimalForm?_some e⟩
 
-instance (r : Rat) : Decidable (IsDecimal r) := decidable_of_iff _ (isDecimal_iff r).symm
+theorem isDecimal_iff_strip25 (r : Rat) : IsDecimal r ↔ (strip25 r.den).2.2 = 1 := by
+  rw [isDecimal_iff]
+  dsimp only [decimalForm?]
+  split <;> simp_all
+
+/-- Fast `Decidable (IsDecimal r)`: checks `r.den = 1` in O(1), else `(strip25 r.den).2.2 = 1`
+without computing `decimalForm?` powers or multiplying `r.num`. -/
+instance (r : Rat) : Decidable (IsDecimal r) :=
+  if h1 : r.den = 1 then
+    isTrue (by
+      have hr : r = (r.num : Rat) / (r.den : Rat) := by
+        conv => lhs; rw [← Rat.num_divInt_den r]
+        rw [Rat.divInt_eq_div]; rfl
+      rw [h1] at hr
+      have heq : r = (r.num : Rat) := by grind
+      rw [heq]; exact IsDecimal.int r.num)
+  else
+    decidable_of_iff ((strip25 r.den).2.2 = 1) (isDecimal_iff_strip25 r).symm
 
 /-- **An exact decimal amount.** Equal amounts are equal values (`1.50` is `1.5`). -/
 structure Decimal where

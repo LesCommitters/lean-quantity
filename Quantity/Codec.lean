@@ -1177,24 +1177,41 @@ def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String Q
     if !n.read.unitless then return none
     let q : Quantity Dimension.one none := Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨QUnit'.one, rfl⟩
     return some ⟨Dimension.one, none, q⟩
-  -- Require single space followed by a plain ASCII single-symbol unit (no '/', '^', '*', ' ', non-ASCII)
+  -- Require single space followed by a plain symbol or `a/b` quotient (UTF-8 symbols like `Ω` supported via `units` HashMap)
   if bytes[i]! != 32 then return none
   i := i + 1
   if i ≥ len then return none
   let mut j := i
+  let mut slashPos : Option Nat := none
   while j < len do
     let ch := bytes[j]!
-    if ch ≥ 128 || ch == 32 || ch == 47 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then
+    if ch == 47 then -- '/'
+      if slashPos.isSome then return none
+      slashPos := some j
+    else if ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then
       return none
     j := j + 1
-  let sym := String.fromUTF8! (bytes.extract i len)
-  match units.get? sym with
-  | none => none
-  | some u =>
-    if u.dimension.entries.any (fun (_, e) => e.natAbs > n.read.maximumExponent) then return none
-    let kind := v.kindOf? sym
-    let q : Quantity u.dimension kind := (Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨u, rfl⟩).adopt
-    some ⟨u.dimension, kind, q⟩
+  match slashPos with
+  | none =>
+    let sym := String.fromUTF8! (bytes.extract i len)
+    match units.get? sym with
+    | none => none
+    | some u =>
+      if u.dimension.entries.any (fun (_, e) => e.natAbs > n.read.maximumExponent) then return none
+      let kind := v.kindOf? sym
+      let q : Quantity u.dimension kind := (Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨u, rfl⟩).adopt
+      some ⟨u.dimension, kind, q⟩
+  | some sp =>
+    if sp == i || sp + 1 ≥ len then return none
+    let sym1 := String.fromUTF8! (bytes.extract i sp)
+    let sym2 := String.fromUTF8! (bytes.extract (sp + 1) len)
+    match units.get? sym1, units.get? sym2 with
+    | some u1, some u2 =>
+      let u := u1.div u2
+      if u.dimension.entries.any (fun (_, e) => e.natAbs > n.read.maximumExponent) then return none
+      let q : Quantity u.dimension none := Quantity.make (Decimal.make signedM (-(frac : Int))) ⟨u, rfl⟩
+      some ⟨u.dimension, none, q⟩
+    | _, _ => none
 
 def readTextWith (v : Vocabulary) (n : Notation) (exact folded : Std.HashMap String String)
     (units : Std.HashMap String QUnit' := {}) (t : String) :
