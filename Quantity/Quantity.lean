@@ -146,7 +146,18 @@ def qunit (q : Quantity k κ) : QUnit k := ⟨q.unit, q.dimension_eq⟩
 @[simp] theorem qunit_make (d : Decimal) (u : QUnit k) : (make d u).qunit = u := by unfold make; rfl
 
 /-- **A quantity of a value in a unit**, when the value has a decimal amount there (proved by `h`). -/
-def ofValue (u : QUnit k) (v : Rat) (h : IsDecimal (v / u.1.factor)) : Quantity k κ := (make ⟨_, h⟩ u).adopt
+def ofValue (u : QUnit k) (v : Rat) (h : IsDecimal (v / u.1.factor)) : Quantity k κ :=
+  if h1 : u.1.factor = 1 then
+    (make ⟨v, by
+      rw [h1] at h
+      have hv : v / 1 = v := by grind
+      rw [hv] at h
+      exact h⟩ u).adopt
+  else
+    (make ⟨v / u.1.factor, h⟩ u).adopt
+
+@[simp] theorem unit_ofValue (u : QUnit k) (v : Rat) (h) : (ofValue u v h : Quantity k κ).unit = u.1 := by
+  unfold ofValue; split <;> simp
 
 /-- The kind of a quantity: the one its type names, `none` for no kind. -/
 def kind (_ : Quantity k κ) : Option String := κ
@@ -183,7 +194,10 @@ def AnyKind.join (xs : List (AnyKind k)) : Option (Σ κ : Option String, List (
 
 @[simp] theorem value_ofValue (u : QUnit k) (v : Rat) (h) : (ofValue u v h : Quantity k κ).value = v := by
   have := Rat.ne_of_gt u.1.pos
-  simp only [ofValue, make_unit, make_amount, adopt_unit, adopt_amount, forget_unit, forget_amount, qunit, value]; grind
+  unfold ofValue
+  split
+  · rename_i h1; simp only [value_adopt, value_make, h1, Rat.mul_one]
+  · simp only [value_adopt, value_make]; grind
 
 /-- An amount times a decimal factor ratio is a decimal. -/
 theorem isDecimal_in (q : Quantity k κ) (u : QUnit k) (h : IsDecimal (q.unit.factor / u.1.factor)) :
@@ -267,28 +281,59 @@ theorem clamp_between {x lo hi r : Quantity k κ} (h : clamp x lo hi = .ok r) : 
 
 /-- **Exact conversion** into a unit of the dimension: `nonTerminating` when the amount there has no finite decimal. -/
 def convert (q : Quantity k κ) (u : QUnit k) : Outcome (Quantity k κ) :=
-  if h : IsDecimal (q.value / u.1.factor) then .ok (ofValue u q.value h) else .error .nonTerminating
+  if hEq : q.unit.factor = u.1.factor then
+    .ok (make q.amount u).adopt
+  else if h1 : u.1.factor = 1 then
+    if hDec : q.unit.factor.den = 1 then
+      .ok (make ⟨q.amount.val * q.unit.factor, q.amount.isDecimal.mul (by
+        have heq := rat_eq_num_div_den q.unit.factor
+        have hf : q.unit.factor = (q.unit.factor.num : Rat) := by rw [hDec] at heq; grind
+        rw [hf]; exact IsDecimal.int q.unit.factor.num)⟩ u).adopt
+    else if h : IsDecimal (q.value / u.1.factor) then .ok (ofValue u q.value h) else .error .nonTerminating
+  else if h : IsDecimal (q.value / u.1.factor) then .ok (ofValue u q.value h) else .error .nonTerminating
 
 theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok r) : r.value = q.value ∧ r.unit = u.1 := by
-  unfold convert at h; split at h
-  · simp only [Except.ok.injEq] at h; subst h; exact ⟨value_ofValue .., rfl⟩
-  · simp at h
+  unfold convert at h
+  split at h
+  · rename_i hEq; simp only [Except.ok.injEq] at h; subst h
+    exact ⟨by simp [value, hEq], by simp⟩
+  · split at h
+    · rename_i h1
+      split at h
+      · simp only [Except.ok.injEq] at h; subst h
+        exact ⟨by simp [value, h1], by simp⟩
+      · split at h
+        · simp only [Except.ok.injEq] at h; subst h; exact ⟨value_ofValue .., unit_ofValue ..⟩
+        · simp at h
+    · split at h
+      · simp only [Except.ok.injEq] at h; subst h; exact ⟨value_ofValue .., unit_ofValue ..⟩
+      · simp at h
 
 /-- A conversion keeps the kind. -/
-theorem convert_kind {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok r) : r.kind = q.kind := by
-  unfold convert at h; split at h
-  · simp only [Except.ok.injEq] at h; subst h; rfl
-  · simp at h
+theorem convert_kind {q r : Quantity k κ} {u : QUnit k} (_h : q.convert u = .ok r) : r.kind = q.kind := by
+  rfl
 
 /-- `nonTerminating` is honest: no amount in the unit has the quantity's value. -/
 theorem convert_nonTerminating {q : Quantity k κ} {u : QUnit k} (h : q.convert u = .error .nonTerminating) :
     ∀ d : Decimal, (make d u).value ≠ q.value := by
-  unfold convert at h; split at h
+  unfold convert at h
+  split at h
   · simp at h
-  · rename_i hn; intro d hd; apply hn
-    have := Rat.ne_of_gt u.1.pos
-    have : q.value / u.1.factor = d.val := by rw [← hd]; simp only [value_make]; grind
-    rw [this]; exact d.isDecimal
+  · split at h
+    · split at h
+      · simp at h
+      · split at h
+        · simp at h
+        · rename_i hn; intro d hd; apply hn
+          have := Rat.ne_of_gt u.1.pos
+          have : q.value / u.1.factor = d.val := by rw [← hd]; simp only [value_make]; grind
+          rw [this]; exact d.isDecimal
+    · split at h
+      · simp at h
+      · rename_i hn; intro d hd; apply hn
+        have := Rat.ne_of_gt u.1.pos
+        have : q.value / u.1.factor = d.val := by rw [← hd]; simp only [value_make]; grind
+        rw [this]; exact d.isDecimal
 
 /-- **The most decimals a rounding takes**: `10^6`, as many digits as an exact result may have. A scale is a plain
 number, so past it a short call would build a number of millions of digits (`convertRounded` to
@@ -407,14 +452,14 @@ theorem isDecimal_neg_in {x f : Rat} (hx : IsDecimal (x / f)) : IsDecimal (-x / 
 
 /-- **Sum**, exact, in the common unit. -/
 def add (x y : Quantity k κ) : Quantity k κ :=
-  -- one unit (the usual case): the amounts added, no rational arithmetic on values
-  if x.unit = y.unit then (make (x.amount + y.amount) x.qunit).adopt else
+  -- one unit (the usual case): factor equality suffices since dimension `k` is identical in the type
+  if x.unit.factor = y.unit.factor then (make (x.amount + y.amount) x.qunit).adopt else
   (ofValue (common x.qunit y.qunit).1 (x.value + y.value) (isDecimal_add_in (common_in x y).1 (common_in x y).2))
 
 def neg (x : Quantity k κ) : Quantity k κ := (make (-x.amount) x.qunit).adopt
 /-- **Difference**, exact, in the common unit. -/
 def sub (x y : Quantity k κ) : Quantity k κ :=
-  if x.unit = y.unit then (make (x.amount - y.amount) x.qunit).adopt else
+  if x.unit.factor = y.unit.factor then (make (x.amount - y.amount) x.qunit).adopt else
   (ofValue (common x.qunit y.qunit).1 (x.value - y.value) (by
     rw [Rat.sub_eq_add_neg]; exact isDecimal_add_in (common_in x y).1 (isDecimal_neg_in (common_in x y).2)))
 
