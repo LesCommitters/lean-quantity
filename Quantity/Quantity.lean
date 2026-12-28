@@ -682,10 +682,10 @@ theorem value_abs (x : Quantity k κ) : (abs x).value = Rat.abs x.value := by
 
 /-- **Product**: dimensions multiply, units multiply, exact. -/
 def mul (x : Quantity a κ₁) (y : Quantity b κ₂) : Quantity (a.mul b) :=
-  make (x.amount * y.amount) ⟨x.unit.mul y.unit, by simp [QUnit'.mul, x.dimension_eq, y.dimension_eq]⟩
+  make (x.amount * y.amount) ⟨x.unit.mul y.unit, by simp [x.dimension_eq, y.dimension_eq]⟩
 
 @[simp] theorem value_mul (x : Quantity a κ₁) (y : Quantity b κ₂) : (mul x y).value = x.value * y.value := by
-  simp only [mul, make_unit, make_amount, value, QUnit'.mul, Decimal.val_mul]; grind
+  simp only [mul, make_unit, make_amount, value, QUnit'.mul_factor, Decimal.val_mul]; grind
 
 /-- **Exact quotient**: dimensions divide, units divide, and the quotient of the amounts is split by `split` into a decimal
 amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km/h`, `1 km ÷ 3 min` is `1 km/min×1/3`
@@ -694,7 +694,7 @@ def divide (x : Quantity a κ₁) (y : Quantity b κ₂) : Outcome (Quantity (a.
   if y.amount.val = 0 then .error .divisionByZero else
   let s := split (x.amount.val / y.amount.val)
   .ok (make s.1 ⟨(x.unit.div y.unit).times s.2,
-    by simp [QUnit'.times, QUnit'.div, QUnit'.mul, QUnit'.inv, Dimension.div, x.dimension_eq, y.dimension_eq]⟩)
+    by simp [QUnit'.times, QUnit'.div, Dimension.div, x.dimension_eq, y.dimension_eq]⟩)
 
 theorem value_zero_iff (y : Quantity b κ₂) : y.value = 0 ↔ y.amount.val = 0 := by
   have hf := Rat.ne_of_gt y.unit.pos
@@ -711,7 +711,7 @@ theorem divide_value {x : Quantity a κ₁} {y : Quantity b κ₂} {r} (h : divi
     simp only [Except.ok.injEq] at h; subst h
     have hs := split_val (x.amount.val / y.amount.val)
     have := Rat.ne_of_gt y.unit.pos
-    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div, QUnit'.mul, QUnit'.inv]
+    simp only [value, make_unit, make_amount, QUnit'.times, QUnit'.div, QUnit'.mul_factor, QUnit'.inv_factor]
     generalize split (x.amount.val / y.amount.val) = p at *
     obtain ⟨d, f⟩ := p
     simp only at hs ⊢

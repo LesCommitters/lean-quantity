@@ -36,8 +36,32 @@ instance : Hashable QUnit' := ⟨fun u => mixHash (hash u.dimension) (mixHash (h
 def QUnit'.decimal (k : Dimension) (s : Int) : QUnit' := ⟨k, (10 : Rat) ^ s, Rat.zpow_pos (by decide)⟩
 /-- A dimension's base unit (factor `1`). -/
 def QUnit'.base (k : Dimension) : QUnit' := ⟨k, 1, by decide⟩
-def QUnit'.mul (a b : QUnit') : QUnit' := ⟨a.dimension.mul b.dimension, a.factor * b.factor, Rat.mul_pos a.pos b.pos⟩
-def QUnit'.inv (a : QUnit') : QUnit' := ⟨a.dimension.inv, a.factor⁻¹, Rat.inv_pos.2 a.pos⟩
+def QUnit'.mul (a b : QUnit') : QUnit' :=
+  ⟨a.dimension.mul b.dimension,
+   if a.factor = 1 then b.factor else if b.factor = 1 then a.factor else a.factor * b.factor,
+   by split; exact b.pos; split; exact a.pos; exact Rat.mul_pos a.pos b.pos⟩
+
+@[simp] theorem QUnit'.mul_dimension (a b : QUnit') : (a.mul b).dimension = a.dimension.mul b.dimension := rfl
+
+@[simp] theorem QUnit'.mul_factor (a b : QUnit') : (a.mul b).factor = a.factor * b.factor := by
+  unfold QUnit'.mul; simp only
+  split
+  · rename_i ha; simp [ha]
+  · split
+    · rename_i hb; simp [hb]
+    · rfl
+
+def QUnit'.inv (a : QUnit') : QUnit' :=
+  ⟨a.dimension.inv,
+   if a.factor = 1 then 1 else a.factor⁻¹,
+   by split; decide; exact Rat.inv_pos.2 a.pos⟩
+
+@[simp] theorem QUnit'.inv_dimension (a : QUnit') : a.inv.dimension = a.dimension.inv := rfl
+
+@[simp] theorem QUnit'.inv_factor (a : QUnit') : a.inv.factor = a.factor⁻¹ := by
+  unfold QUnit'.inv; simp only; split
+  · rename_i ha; rw [ha]; grind
+  · rfl
 def QUnit'.div (a b : QUnit') : QUnit' := a.mul b.inv
 def QUnit'.one : QUnit' := QUnit'.base Dimension.one
 instance : Mul QUnit' := ⟨QUnit'.mul⟩

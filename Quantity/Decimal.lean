@@ -300,16 +300,75 @@ theorem stripZeros_spec (m e : Int) :
     · rename_i h
       refine ⟨rfl, fun hm => hm, fun hm hmod => h ⟨hm, hmod⟩⟩
 
-/-- **An exact decimal amount.** Canonical `(mantissa, exp)` representation (`mantissa * 10^exp`):
-zero is `(0, 0)` and non-zero has no trailing base-10 zeros (`mantissa % 10 ≠ 0`).
+/-- Inline scalar bounds for `Decimal.small`: `|m| ≤ 4 × 10^18` (so `m1 ± m2` never overflows `Int64`)
+and `|e| ≤ 10^9` (so `e1 ± e2` never overflows `Int32`). -/
+def smallMLim : Int := 4000000000000000000
+def smallELim : Int := 1000000000
+def smallMLim64 : Int64 := 4000000000000000000
+def smallNegMLim64 : Int64 := -4000000000000000000
+def smallMulLim64 : Int64 := 2000000000
+def smallNegMulLim64 : Int64 := -2000000000
+def smallELim32 : Int32 := 1000000000
+def smallNegELim32 : Int32 := -1000000000
+
+def InSmall (m e : Int) : Prop :=
+  -smallMLim ≤ m ∧ m ≤ smallMLim ∧ -smallELim ≤ e ∧ e ≤ smallELim
+
+instance (m e : Int) : Decidable (InSmall m e) :=
+  inferInstanceAs (Decidable (-smallMLim ≤ m ∧ m ≤ smallMLim ∧ -smallELim ≤ e ∧ e ≤ smallELim))
+
+theorem bmod64_eq {x : Int} (hlo : -(2 ^ 63 : Int) ≤ x) (hhi : x < 2 ^ 63) :
+    x.bmod (2 ^ 64) = x :=
+  Int.bmod_eq_of_le_mul_two (by omega) (by omega)
+
+theorem bmod32_eq {x : Int} (hlo : -(2 ^ 31 : Int) ≤ x) (hhi : x < 2 ^ 31) :
+    x.bmod (2 ^ 32) = x :=
+  Int.bmod_eq_of_le_mul_two (by omega) (by omega)
+
+theorem int64_mod10_ne_zero {x : Int64} (h : x % 10 ≠ 0) : x.toInt % 10 ≠ 0 := by
+  intro hmod
+  apply h
+  apply Int64.toInt_inj.mp
+  rw [Int64.toInt_mod]
+  change x.toInt.tmod 10 = 0
+  have hk : x.toInt = 10 * (x.toInt / 10) := by omega
+  rw [hk, Int.mul_tmod_right]
+
+/-- **An exact decimal amount.** Canonical 2-variant representation (`mantissa * 10^exp`):
+- `small m e`: unboxed `Int64` + `Int32` scalar fields (0 pointer fields, 0 `Int` heap allocations!).
+- `big m e`: arbitrary-precision `Int` fallback strictly outside `InSmall`.
 Equal amounts are equal values (`1.50` is `1.5`), with zero-GCD arithmetic. -/
-structure Decimal where
-  mantissa : Int
-  exp : Int
-  zero_exp : mantissa = 0 → exp = 0
-  no_trailing_zero : mantissa ≠ 0 → mantissa % 10 ≠ 0
+inductive Decimal where
+  | small (m : Int64) (e : Int32)
+      (in_small : InSmall m.toInt e.toInt)
+      (zero_exp : m = 0 → e = 0)
+      (no_trailing_zero : m ≠ 0 → m.toInt % 10 ≠ 0)
+  | big (m : Int) (e : Int)
+      (out_of_small : ¬ InSmall m e)
+      (zero_exp : m = 0 → e = 0)
+      (no_trailing_zero : m ≠ 0 → m % 10 ≠ 0)
 
 namespace Decimal
+
+/-- Extract mantissa as `Int`. -/
+def mantissa : Decimal → Int
+  | .small m _ _ _ _ => m.toInt
+  | .big m _ _ _ _ => m
+
+/-- Extract base-10 exponent as `Int`. -/
+def exp : Decimal → Int
+  | .small _ e _ _ _ => e.toInt
+  | .big _ e _ _ _ => e
+
+theorem zero_exp_prop (d : Decimal) : d.mantissa = 0 → d.exp = 0 := by
+  cases d with
+  | small m e _ hz _ => intro hm; exact congrArg Int32.toInt (hz (Int64.toInt_inj.mp hm))
+  | big m e _ hz _ => exact hz
+
+theorem no_trailing_zero_prop (d : Decimal) : d.mantissa ≠ 0 → d.mantissa % 10 ≠ 0 := by
+  cases d with
+  | small m e _ _ hnt => intro hm; exact hnt (fun h0 => hm (congrArg Int64.toInt h0))
+  | big m e _ _ hnt => exact hnt
 
 /-- The exact rational value `mantissa * 10^exp`. -/
 def val (d : Decimal) : Rat := (d.mantissa : Rat) * (10 : Rat) ^ d.exp
@@ -328,80 +387,134 @@ private theorem rat_zero_of_mul_ten_zpow {m e : Int} (h : (m : Rat) * (10 : Rat)
   have hm : (m : Rat) = 0 := by grind
   exact Rat.intCast_inj.mp hm
 
+private theorem eq_of_mantissa_exp {a b : Decimal} (hm : a.mantissa = b.mantissa) (he : a.exp = b.exp) : a = b := by
+  cases a with
+  | small am ae ains _ _ =>
+    cases b with
+    | small bm be bins _ _ =>
+      simp only [mantissa, exp] at hm he
+      have h1 : am = bm := Int64.toInt_inj.mp hm
+      have h2 : ae = be := Int32.toInt_inj.mp he
+      subst h1 h2; rfl
+    | big bm be bout _ _ =>
+      simp only [mantissa, exp] at hm he
+      rw [hm, he] at ains; exact absurd ains bout
+  | big am ae aout _ _ =>
+    cases b with
+    | small bm be bins _ _ =>
+      simp only [mantissa, exp] at hm he
+      rw [← hm, ← he] at bins; exact absurd bins aout
+    | big bm be bout _ _ =>
+      simp only [mantissa, exp] at hm he
+      subst hm he; rfl
+
 @[ext] theorem ext {a b : Decimal} (h : a.val = b.val) : a = b := by
-  cases a with | mk am ae az ant =>
-  cases b with | mk bm be bz bnt =>
+  have az := a.zero_exp_prop
+  have ant := a.no_trailing_zero_prop
+  have bz := b.zero_exp_prop
+  have bnt := b.no_trailing_zero_prop
   simp only [val] at h
-  by_cases ha0 : am = 0
-  · subst ha0
-    have hae := az rfl
-    subst hae
-    have hb0 : bm = 0 := by
-      have h0 : (bm : Rat) * (10 : Rat) ^ be = 0 := by rw [← h]; push_cast; grind
+  by_cases ha0 : a.mantissa = 0
+  · have hae := az ha0
+    have hb0 : b.mantissa = 0 := by
+      have h0 : (b.mantissa : Rat) * (10 : Rat) ^ b.exp = 0 := by rw [← h, ha0]; push_cast; grind
       exact rat_zero_of_mul_ten_zpow h0
-    subst hb0
-    have hbe := bz rfl
-    subst hbe
-    rfl
-  · have hb0 : bm ≠ 0 := by
-      intro hbm; subst hbm
-      have h0 : (am : Rat) * (10 : Rat) ^ ae = 0 := by rw [h]; push_cast; grind
+    have hbe := bz hb0
+    exact eq_of_mantissa_exp (by omega) (by omega)
+  · have hb0 : b.mantissa ≠ 0 := by
+      intro hbm
+      have h0 : (a.mantissa : Rat) * (10 : Rat) ^ a.exp = 0 := by rw [h, hbm]; push_cast; grind
       exact ha0 (rat_zero_of_mul_ten_zpow h0)
-    have hexp : ae = be := by
-      if hne : ae = be then exact hne
+    have hexp : a.exp = b.exp := by
+      if hne : a.exp = b.exp then exact hne
       else
         rcases Int.lt_or_gt_of_ne hne with hlt | hgt
-        · let d := (be - ae).toNat
-          have hbe_eq : be = ae + (d : Int) := by omega
+        · let d := (b.exp - a.exp).toNat
+          have hbe_eq : b.exp = a.exp + (d : Int) := by omega
           rw [hbe_eq, ten_zpow_add, Rat.zpow_natCast] at h
-          have h10 := ten_zpow_ne ae
-          have heq : (bm : Rat) * (10 : Rat) ^ d = (am : Rat) := by grind
+          have h10 := ten_zpow_ne a.exp
+          have heq : (b.mantissa : Rat) * (10 : Rat) ^ d = (a.mantissa : Rat) := by grind
           have hint := ten_pow_dvd_of_rat_eq heq
-          have hdvd : am % 10 = 0 := by
+          have hdvd : a.mantissa % 10 = 0 := by
             rw [← hint]
             obtain ⟨k, hk⟩ : ∃ k, d = k + 1 := ⟨d - 1, by omega⟩
             rw [hk, Nat.pow_succ]; push_cast; rw [← Int.mul_assoc]; exact Int.mul_emod_left _ 10
           exact absurd hdvd (ant ha0)
-        · let d := (ae - be).toNat
-          have hae_eq : ae = be + (d : Int) := by omega
+        · let d := (a.exp - b.exp).toNat
+          have hae_eq : a.exp = b.exp + (d : Int) := by omega
           rw [hae_eq, ten_zpow_add, Rat.zpow_natCast] at h
-          have h10 := ten_zpow_ne be
-          have heq : (am : Rat) * (10 : Rat) ^ d = (bm : Rat) := by grind
+          have h10 := ten_zpow_ne b.exp
+          have heq : (a.mantissa : Rat) * (10 : Rat) ^ d = (b.mantissa : Rat) := by grind
           have hint := ten_pow_dvd_of_rat_eq heq
-          have hdvd : bm % 10 = 0 := by
+          have hdvd : b.mantissa % 10 = 0 := by
             rw [← hint]
             obtain ⟨k, hk⟩ : ∃ k, d = k + 1 := ⟨d - 1, by omega⟩
             rw [hk, Nat.pow_succ]; push_cast; rw [← Int.mul_assoc]; exact Int.mul_emod_left _ 10
           exact absurd hdvd (bnt hb0)
-    subst hexp
-    have h10 := ten_zpow_ne ae
-    have hm : am = bm := Rat.intCast_inj.mp (by grind)
-    subst hm
-    rfl
+    have h10 := ten_zpow_ne a.exp
+    rw [hexp] at h
+    have h10b := ten_zpow_ne b.exp
+    have hm : a.mantissa = b.mantissa := Rat.intCast_inj.mp (by grind)
+    exact eq_of_mantissa_exp hm hexp
 
 instance : DecidableEq Decimal := fun a b =>
-  if h : a.mantissa = b.mantissa ∧ a.exp = b.exp then
-    isTrue (by cases a; cases b; simp at h; obtain ⟨h1, h2⟩ := h; subst h1 h2; rfl)
-  else
-    isFalse fun e => h ⟨e ▸ rfl, e ▸ rfl⟩
+  match a, b with
+  | .small m1 e1 _ _ _, .small m2 e2 _ _ _ =>
+    if h : m1 = m2 ∧ e1 = e2 then
+      isTrue (by obtain ⟨h1, h2⟩ := h; subst h1 h2; rfl)
+    else
+      isFalse fun e => by cases e; exact h ⟨rfl, rfl⟩
+  | .big m1 e1 _ _ _, .big m2 e2 _ _ _ =>
+    if h : m1 = m2 ∧ e1 = e2 then
+      isTrue (by obtain ⟨h1, h2⟩ := h; subst h1 h2; rfl)
+    else
+      isFalse fun e => by cases e; exact h ⟨rfl, rfl⟩
+  | .small _ _ _ _ _, .big _ _ _ _ _ => isFalse fun h => by cases h
+  | .big _ _ _ _ _, .small _ _ _ _ _ => isFalse fun h => by cases h
 
-instance : Hashable Decimal := ⟨fun d => mixHash (hash d.mantissa) (hash d.exp)⟩
+instance : Hashable Decimal := ⟨fun d =>
+  match d with
+  | .small m e _ _ _ => mixHash (hash m) (hash e)
+  | .big m e _ _ _ => mixHash (hash m) (hash e)⟩
 
-/-- Construct a canonical `Decimal` from `(m, e)` by stripping trailing base-10 zeros. -/
+/-- Construct a canonical `Decimal` from `(m, e)` by stripping trailing base-10 zeros,
+packing into unboxed `Decimal.small` whenever `InSmall`. -/
 def normalize (m : Int) (e : Int) : Decimal :=
   if hm : m = 0 then
-    ⟨0, 0, fun _ => rfl, fun h => absurd rfl h⟩
+    .small 0 0 (by decide) (fun _ => rfl) (fun h => absurd rfl h)
   else
     let p := stripZeros m e
-    ⟨p.1, p.2,
-     fun hp => absurd hp ((stripZeros_spec m e).2.1 hm),
-     (stripZeros_spec m e).2.2⟩
+    have hspec := stripZeros_spec m e
+    if hs : InSmall p.1 p.2 then
+      let m64 := Int64.ofInt p.1
+      let e32 := Int32.ofInt p.2
+      have hm64 : m64.toInt = p.1 := by
+        dsimp only [m64]; rw [Int64.toInt_ofInt]; exact bmod64_eq (by unfold InSmall smallMLim at hs; omega) (by unfold InSmall smallMLim at hs; omega)
+      have he32 : e32.toInt = p.2 := by
+        dsimp only [e32]; rw [Int32.toInt_ofInt]; exact bmod32_eq (by unfold InSmall smallELim at hs; omega) (by unfold InSmall smallELim at hs; omega)
+      .small m64 e32 (by rw [hm64, he32]; exact hs)
+        (fun h0 => absurd (hm64 ▸ congrArg Int64.toInt h0) (hspec.2.1 hm))
+        (fun hne => by rw [hm64]; exact hspec.2.2 (hspec.2.1 hm))
+    else
+      .big p.1 p.2 hs
+        (fun hp => absurd hp (hspec.2.1 hm))
+        hspec.2.2
 
 theorem val_normalize (m e : Int) : (normalize m e).val = (m : Rat) * (10 : Rat) ^ e := by
   unfold normalize
   split
-  · rename_i hm; subst hm; simp only [val]; push_cast; grind
-  · exact (stripZeros_spec m e).1
+  · rename_i hm; subst hm; simp only [val, mantissa, exp]; push_cast; grind
+  · rename_i hm
+    dsimp only
+    split
+    · rename_i hs
+      simp only [val, mantissa, exp]
+      have hm64 : (Int64.ofInt (stripZeros m e).1).toInt = (stripZeros m e).1 := by
+        rw [Int64.toInt_ofInt]; exact bmod64_eq (by unfold InSmall smallMLim at hs; omega) (by unfold InSmall smallMLim at hs; omega)
+      have he32 : (Int32.ofInt (stripZeros m e).2).toInt = (stripZeros m e).2 := by
+        rw [Int32.toInt_ofInt]; exact bmod32_eq (by unfold InSmall smallELim at hs; omega) (by unfold InSmall smallELim at hs; omega)
+      rw [hm64, he32]; exact (stripZeros_spec m e).1
+    · exact (stripZeros_spec m e).1
 
 def ofInt (n : Int) : Decimal := normalize n 0
 instance : OfNat Decimal n := ⟨ofInt n⟩
@@ -414,19 +527,71 @@ def make (m : Int) (e : Int) : Decimal := normalize m e
 /-- `make`'s value, whatever the guard: `m × 10^e`. -/
 theorem val_make (m e : Int) : (make m e).val = m * (10 : Rat) ^ e := val_normalize m e
 
-/-- Multiply by `10^shift` in O(1) without division or trailing-zero stripping (already canonical). -/
+/-- Multiply by `10^shift` in O(1) without division or trailing-zero stripping (unboxed `Int64`/`Int32` fast path). -/
 def scalePow10 (d : Decimal) (shift : Int) : Decimal :=
-  if h : d.mantissa = 0 then
-    ⟨0, 0, fun _ => rfl, fun h0 => absurd rfl h0⟩
-  else
-    ⟨d.mantissa, d.exp + shift, fun h0 => absurd h0 h, d.no_trailing_zero⟩
+  match d with
+  | .small m e hins _ hnt =>
+    if hm : m = 0 then
+      .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+    else if hs : -smallELim ≤ e.toInt + shift ∧ e.toInt + shift ≤ smallELim then
+      let ne := Int32.ofInt (e.toInt + shift)
+      have hne : ne.toInt = e.toInt + shift := by
+        dsimp only [ne]; rw [Int32.toInt_ofInt]
+        exact bmod32_eq (by unfold smallELim at hs; omega) (by unfold smallELim at hs; omega)
+      .small m ne
+        (by rw [hne]; exact ⟨hins.1, hins.2.1, hs.1, hs.2⟩)
+        (fun h0 => absurd h0 hm)
+        hnt
+    else
+      .big m.toInt (e.toInt + shift)
+        (fun h => hs ⟨h.2.2.1, h.2.2.2⟩)
+        (fun h0 => absurd (Int64.toInt_inj.mp h0) hm)
+        (fun h0 => hnt (fun h1 => h0 (congrArg Int64.toInt h1)))
+  | .big m e _ _ hnt =>
+    if hm : m = 0 then
+      .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+    else if hs : InSmall m (e + shift) then
+      let m64 := Int64.ofInt m
+      let e32 := Int32.ofInt (e + shift)
+      have hm64 : m64.toInt = m := by
+        dsimp only [m64]; rw [Int64.toInt_ofInt]
+        exact bmod64_eq (by unfold InSmall smallMLim at hs; omega) (by unfold InSmall smallMLim at hs; omega)
+      have he32 : e32.toInt = e + shift := by
+        dsimp only [e32]; rw [Int32.toInt_ofInt]
+        exact bmod32_eq (by unfold InSmall smallELim at hs; omega) (by unfold InSmall smallELim at hs; omega)
+      .small m64 e32 (by rw [hm64, he32]; exact hs)
+        (fun h0 => absurd (hm64 ▸ congrArg Int64.toInt h0) hm)
+        (fun _ => by rw [hm64]; exact hnt hm)
+    else
+      .big m (e + shift) hs (fun h0 => absurd h0 hm) hnt
 
 @[simp] theorem val_scalePow10 (d : Decimal) (shift : Int) :
     (d.scalePow10 shift).val = d.val * (10 : Rat) ^ shift := by
-  unfold scalePow10
-  split
-  · rename_i h; simp only [val, h]; push_cast; grind
-  · simp only [val, ten_zpow_add]; grind
+  cases d with
+  | small m e hins _ hnt =>
+    simp only [scalePow10]
+    split
+    · rename_i hm; simp only [val, mantissa, exp, hm]; push_cast; grind
+    · split
+      · rename_i hm hs
+        simp only [val, mantissa, exp]
+        have hne : (Int32.ofInt (e.toInt + shift)).toInt = e.toInt + shift := by
+          rw [Int32.toInt_ofInt]; exact bmod32_eq (by unfold smallELim at hs; omega) (by unfold smallELim at hs; omega)
+        rw [hne, ten_zpow_add]; grind
+      · simp only [val, mantissa, exp, ten_zpow_add]; grind
+  | big m e _ _ hnt =>
+    simp only [scalePow10]
+    split
+    · rename_i hm; simp only [val, mantissa, exp, hm]; push_cast; grind
+    · split
+      · rename_i hm hs
+        simp only [val, mantissa, exp]
+        have hm64 : (Int64.ofInt m).toInt = m := by
+          rw [Int64.toInt_ofInt]; exact bmod64_eq (by unfold InSmall smallMLim at hs; omega) (by unfold InSmall smallMLim at hs; omega)
+        have he32 : (Int32.ofInt (e + shift)).toInt = e + shift := by
+          rw [Int32.toInt_ofInt]; exact bmod32_eq (by unfold InSmall smallELim at hs; omega) (by unfold InSmall smallELim at hs; omega)
+        rw [hm64, he32, ten_zpow_add]; grind
+      · simp only [val, mantissa, exp, ten_zpow_add]; grind
 
 /-- Exact constructor from a rational already known to satisfy `IsDecimal r`. -/
 def ofRatExact (r : Rat) (h : IsDecimal r) : Decimal :=
@@ -518,8 +683,8 @@ theorem intPow10_eq (n : Nat) : intPow10 n = ((10 ^ n : Nat) : Int) := by
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl
   | n + 10 => rfl
 
-/-- Zero-GCD exact decimal addition. -/
-def add (a b : Decimal) : Decimal :=
+/-- General `Int` fallback for decimal addition. -/
+def addGeneral (a b : Decimal) : Decimal :=
   if a.exp = b.exp then
     normalize (a.mantissa + b.mantissa) a.exp
   else if a.mantissa = 0 then
@@ -531,30 +696,113 @@ def add (a b : Decimal) : Decimal :=
   else
     normalize (a.mantissa + b.mantissa * intPow10 (b.exp - a.exp).toNat) a.exp
 
+/-- Zero-GCD exact decimal addition with unboxed `Int64`/`Int32` fast path (zero `Int` allocations). -/
+def add (a b : Decimal) : Decimal :=
+  match a, b with
+  | .small m1 e1 h1 _ _, .small m2 e2 _ _ _ =>
+    if he : e1 = e2 then
+      let s := m1 + m2
+      if hs0 : s = 0 then
+        .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+      else if hnt : s % 10 ≠ 0 ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+        .small s e1
+          ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h1.2.2.1, h1.2.2.2⟩
+          (fun h0 => absurd h0 hs0)
+          (fun _ => int64_mod10_ne_zero hnt.1)
+      else
+        normalize (m1.toInt + m2.toInt) e1.toInt
+    else
+      addGeneral a b
+  | _, _ => addGeneral a b
+
 def neg (a : Decimal) : Decimal :=
-  ⟨-a.mantissa, a.exp,
-   fun h => a.zero_exp (by omega),
-   fun h hmod => a.no_trailing_zero (by omega) (by omega)⟩
+  match a with
+  | .small m e hins hze hnt =>
+    have hneg : (-m).toInt = -m.toInt := by
+      rw [Int64.toInt_neg]; exact bmod64_eq (by unfold InSmall smallMLim at hins; omega) (by unfold InSmall smallMLim at hins; omega)
+    .small (-m) e
+      (by rw [hneg]; unfold InSmall smallMLim at hins ⊢; omega)
+      (fun h0 => hze (Int64.toInt_inj.mp (by have := congrArg Int64.toInt h0; rw [hneg, Int64.toInt_zero] at this; rw [Int64.toInt_zero]; omega)))
+      (fun h0 => by rw [hneg]; have := hnt (fun h1 => h0 (Int64.toInt_inj.mp (by rw [hneg, h1]; rfl))); omega)
+  | .big m e hout hze hnt =>
+    .big (-m) e
+      (fun h => hout (by unfold InSmall smallMLim at h ⊢; omega))
+      (fun h => hze (by omega))
+      (fun h hmod => hnt (by omega) (by omega))
 
-/-- Zero-GCD exact decimal subtraction. -/
+/-- Zero-GCD exact decimal subtraction with unboxed `Int64`/`Int32` fast path. -/
 def sub (a b : Decimal) : Decimal :=
-  if a.exp = b.exp then
-    normalize (a.mantissa - b.mantissa) a.exp
-  else
-    add a (neg b)
+  match a, b with
+  | .small m1 e1 h1 _ _, .small m2 e2 _ _ _ =>
+    if he : e1 = e2 then
+      let s := m1 - m2
+      if hs0 : s = 0 then
+        .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+      else if hnt : s % 10 ≠ 0 ∧ smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+        .small s e1
+          ⟨Int64.le_iff_toInt_le.mp hnt.2.1, Int64.le_iff_toInt_le.mp hnt.2.2, h1.2.2.1, h1.2.2.2⟩
+          (fun h0 => absurd h0 hs0)
+          (fun _ => int64_mod10_ne_zero hnt.1)
+      else
+        normalize (m1.toInt - m2.toInt) e1.toInt
+    else
+      add a (neg b)
+  | _, _ =>
+    if a.exp = b.exp then
+      normalize (a.mantissa - b.mantissa) a.exp
+    else
+      add a (neg b)
 
-/-- Zero-GCD exact decimal multiplication. -/
+theorem mul_bound_2e9 {x y : Int}
+    (hx : -(2000000000 : Int) ≤ x ∧ x ≤ 2000000000)
+    (hy : -(2000000000 : Int) ≤ y ∧ y ≤ 2000000000) :
+    -(4000000000000000000 : Int) ≤ x * y ∧ x * y ≤ 4000000000000000000 := by
+  have hx' : x.natAbs ≤ 2000000000 := by omega
+  have hy' : y.natAbs ≤ 2000000000 := by omega
+  have hmul : (x * y).natAbs ≤ 4000000000000000000 := by
+    rw [Int.natAbs_mul]
+    exact Nat.le_trans (Nat.mul_le_mul hx' hy') (by decide)
+  omega
+
+/-- Zero-GCD exact decimal multiplication with unboxed `Int64`/`Int32` fast path. -/
 def mul (a b : Decimal) : Decimal :=
-  if a.mantissa = 0 || b.mantissa = 0 then
-    ⟨0, 0, fun _ => rfl, fun h => absurd rfl h⟩
-  else
-    normalize (a.mantissa * b.mantissa) (a.exp + b.exp)
+  match a, b with
+  | .small m1 e1 h1 _ _, .small m2 e2 h2 _ _ =>
+    if hm0 : m1 = 0 ∨ m2 = 0 then
+      .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+    else if hmul : smallNegMulLim64 ≤ m1 ∧ m1 ≤ smallMulLim64 ∧ smallNegMulLim64 ≤ m2 ∧ m2 ≤ smallMulLim64 then
+      let p := m1 * m2
+      let pe := e1 + e2
+      have hpe : pe.toInt = e1.toInt + e2.toInt := by
+        dsimp only [pe]; rw [Int32.toInt_add]
+        exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
+      have hprod : -(4000000000000000000 : Int) ≤ m1.toInt * m2.toInt ∧ m1.toInt * m2.toInt ≤ 4000000000000000000 :=
+        mul_bound_2e9 ⟨Int64.le_iff_toInt_le.mp hmul.1, Int64.le_iff_toInt_le.mp hmul.2.1⟩
+                      ⟨Int64.le_iff_toInt_le.mp hmul.2.2.1, Int64.le_iff_toInt_le.mp hmul.2.2.2⟩
+      have hp : p.toInt = m1.toInt * m2.toInt := by
+        dsimp only [p]; rw [Int64.toInt_mul]
+        exact bmod64_eq (by omega) (by omega)
+      if hok : p ≠ 0 ∧ p % 10 ≠ 0 ∧ smallNegELim32 ≤ pe ∧ pe ≤ smallELim32 then
+        .small p pe
+          ⟨by rw [hp]; exact hprod.1, by rw [hp]; exact hprod.2,
+           Int32.le_iff_toInt_le.mp hok.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2⟩
+          (fun h0 => absurd h0 hok.1)
+          (fun _ => int64_mod10_ne_zero hok.2.1)
+      else
+        normalize (m1.toInt * m2.toInt) (e1.toInt + e2.toInt)
+    else
+      normalize (m1.toInt * m2.toInt) (e1.toInt + e2.toInt)
+  | _, _ =>
+    if a.mantissa = 0 || b.mantissa = 0 then
+      .small 0 0 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+    else
+      normalize (a.mantissa * b.mantissa) (a.exp + b.exp)
 
 def npow (a : Decimal) (n : Nat) : Decimal :=
   if n = 0 then
-    ⟨1, 0, fun h => absurd h (by decide), fun _ => by decide⟩
+    .small 1 0 (by decide) (fun h => absurd h (by decide)) (fun _ => by decide)
   else if a.mantissa = 0 then
-    ⟨0, 0, fun _ => rfl, fun h => absurd rfl h⟩
+    .small 0 0 (by decide) (fun _ => rfl) (fun h => absurd rfl h)
   else
     normalize (a.mantissa ^ n) (a.exp * (n : Int))
 
@@ -599,8 +847,8 @@ theorem val_lt_zero_iff (d : Decimal) : d.val < 0 ↔ d.mantissa < 0 := by
     have hmul := Rat.mul_lt_mul_of_pos_right hm h10
     rwa [Rat.zero_mul] at hmul
 
-/-- Zero-`Rat` exact comparison on canonical `(mantissa, exp)`. -/
-def cmp (a b : Decimal) : Ordering :=
+/-- Zero-`Rat` exact comparison on canonical `(mantissa, exp)` with unboxed `Int64`/`Int32` fast path. -/
+def cmpGeneral (a b : Decimal) : Ordering :=
   if a.exp = b.exp then
     compare a.mantissa b.mantissa
   else if a.mantissa = 0 then
@@ -614,6 +862,15 @@ def cmp (a b : Decimal) : Ordering :=
   else
     compare a.mantissa (b.mantissa * intPow10 (b.exp - a.exp).toNat)
 
+def cmp (a b : Decimal) : Ordering :=
+  match a, b with
+  | .small m1 e1 _ _ _, .small m2 e2 _ _ _ =>
+    if e1 = e2 then
+      if m1 < m2 then .lt else if m1 = m2 then .eq else .gt
+    else
+      cmpGeneral a b
+  | _, _ => cmpGeneral a b
+
 private theorem compare_int_lt (x y : Int) : (compare x y = .lt) ↔ x < y := by
   simp only [compare, compareOfLessAndEq]
   split
@@ -622,8 +879,8 @@ private theorem compare_int_lt (x y : Int) : (compare x y = .lt) ↔ x < y := by
     · rename_i h1 _; simp [h1]
     · rename_i h1 _; simp [h1]
 
-theorem cmp_eq_lt_iff (a b : Decimal) : a.cmp b = .lt ↔ a.val < b.val := by
-  unfold cmp
+private theorem cmpGeneral_eq_lt_iff (a b : Decimal) : a.cmpGeneral b = .lt ↔ a.val < b.val := by
+  unfold cmpGeneral
   split
   · rename_i heq
     rw [compare_int_lt]; simp only [val, heq]
@@ -702,6 +959,35 @@ theorem cmp_eq_lt_iff (a b : Decimal) : a.cmp b = .lt ↔ a.val < b.val := by
                   have hm := Rat.mul_le_mul_of_nonneg_right hge (Rat.le_of_lt h10)
                   exact absurd h (Rat.not_lt.2 hm)
 
+theorem cmp_eq_lt_iff (a b : Decimal) : a.cmp b = .lt ↔ a.val < b.val := by
+  cases a with
+  | small m1 e1 _ _ _ =>
+    cases b with
+    | small m2 e2 _ _ _ =>
+      simp only [cmp]
+      split
+      · rename_i he
+        have hlt_iff : (if m1 < m2 then Ordering.lt else if m1 = m2 then Ordering.eq else Ordering.gt) = .lt ↔ m1.toInt < m2.toInt := by
+          split
+          · rename_i h; simp [Int64.lt_iff_toInt_lt.mp h]
+          · split
+            · rename_i h1 _; simp [Int64.lt_iff_toInt_lt] at h1; simp [h1]
+            · rename_i h1 _; simp [Int64.lt_iff_toInt_lt] at h1; simp [h1]
+        rw [hlt_iff]
+        simp only [val, mantissa, exp, he]
+        have h10 : (0 : Rat) < (10 : Rat) ^ e2.toInt := Rat.zpow_pos (by decide)
+        constructor
+        · intro h; exact Rat.mul_lt_mul_of_pos_right (by exact_mod_cast h) h10
+        · intro h
+          if hlt : m1.toInt < m2.toInt then exact hlt
+          else
+            have hge : (m2.toInt : Rat) ≤ (m1.toInt : Rat) := by exact_mod_cast (show m2.toInt ≤ m1.toInt by omega)
+            have hm := Rat.mul_le_mul_of_nonneg_right hge (Rat.le_of_lt h10)
+            exact absurd h (Rat.not_lt.2 hm)
+      · exact cmpGeneral_eq_lt_iff ..
+    | big _ _ _ _ _ => exact cmpGeneral_eq_lt_iff ..
+  | big _ _ _ _ _ => exact cmpGeneral_eq_lt_iff ..
+
 instance (a b : Decimal) : Decidable (a < b) :=
   decidable_of_iff (a.cmp b = .lt) (cmp_eq_lt_iff a b)
 
@@ -712,11 +998,17 @@ instance : Ord Decimal := ⟨cmp⟩
 
 @[simp] theorem val_neg (a : Decimal) : (-a).val = -a.val := by
   change (neg a).val = -a.val
-  simp only [neg, val]; push_cast; grind
+  cases a with
+  | small m e hins _ _ =>
+    simp only [neg, val, mantissa, exp]
+    have hneg : (-m).toInt = -m.toInt := by
+      rw [Int64.toInt_neg]; exact bmod64_eq (by unfold InSmall smallMLim at hins; omega) (by unfold InSmall smallMLim at hins; omega)
+    rw [hneg]; push_cast; grind
+  | big m e _ _ _ =>
+    simp only [neg, val, mantissa, exp]; push_cast; grind
 
-@[simp] theorem val_add (a b : Decimal) : (a + b).val = a.val + b.val := by
-  change (add a b).val = a.val + b.val
-  unfold add
+private theorem val_addGeneral (a b : Decimal) : (addGeneral a b).val = a.val + b.val := by
+  unfold addGeneral
   split
   · rename_i heq
     rw [val_normalize]; simp only [val, heq]; push_cast; grind
@@ -734,25 +1026,103 @@ instance : Ord Decimal := ⟨cmp⟩
           have hbe : b.exp = a.exp + ((b.exp - a.exp).toNat : Int) := by omega
           rw [hbe, ten_zpow_add, Rat.zpow_natCast]; push_cast; grind
 
+@[simp] theorem val_add (a b : Decimal) : (a + b).val = a.val + b.val := by
+  change (add a b).val = a.val + b.val
+  cases a with
+  | small m1 e1 h1 _ _ =>
+    cases b with
+    | small m2 e2 h2 _ _ =>
+      simp only [add]
+      split
+      · rename_i he
+        have hs : (m1 + m2).toInt = m1.toInt + m2.toInt := by
+          rw [Int64.toInt_add]
+          exact bmod64_eq (by unfold InSmall smallMLim at h1 h2; omega) (by unfold InSmall smallMLim at h1 h2; omega)
+        split
+        · rename_i hs0
+          have hsum0 : m1.toInt + m2.toInt = 0 := by rw [← hs, hs0]; rfl
+          simp only [val, mantissa, exp, he]
+          have : (m1.toInt : Rat) + (m2.toInt : Rat) = 0 := by exact_mod_cast hsum0
+          push_cast; grind
+        · split
+          · simp only [val, mantissa, exp, he, hs]; push_cast; grind
+          · rw [val_normalize]; simp only [val, mantissa, exp, he]; push_cast; grind
+      · exact val_addGeneral ..
+    | big _ _ _ _ _ => exact val_addGeneral ..
+  | big _ _ _ _ _ => exact val_addGeneral ..
+
 @[simp] theorem val_sub (a b : Decimal) : (a - b).val = a.val - b.val := by
   change (sub a b).val = a.val - b.val
-  unfold sub
-  split
-  · rename_i heq
-    rw [val_normalize]; simp only [val, heq]; push_cast; grind
-  · change (a + -b).val = a.val - b.val
-    rw [val_add, val_neg]; grind
+  cases a with
+  | small m1 e1 h1 _ _ =>
+    cases b with
+    | small m2 e2 h2 _ _ =>
+      simp only [sub]
+      split
+      · rename_i he
+        have hs : (m1 - m2).toInt = m1.toInt - m2.toInt := by
+          rw [Int64.toInt_sub]
+          exact bmod64_eq (by unfold InSmall smallMLim at h1 h2; omega) (by unfold InSmall smallMLim at h1 h2; omega)
+        split
+        · rename_i hs0
+          have hsum0 : m1.toInt - m2.toInt = 0 := by rw [← hs, hs0]; rfl
+          simp only [val, mantissa, exp, he]
+          have : (m1.toInt : Rat) - (m2.toInt : Rat) = 0 := by exact_mod_cast hsum0
+          push_cast; grind
+        · split
+          · simp only [val, mantissa, exp, he, hs]; push_cast; grind
+          · rw [val_normalize]; simp only [val, mantissa, exp, he]; push_cast; grind
+      · change (Decimal.small m1 e1 h1 _ _ + -(Decimal.small m2 e2 h2 _ _)).val = _
+        rw [val_add, val_neg]; grind
+    | big bm be bh2 hz2 hnt2 =>
+      simp only [sub]; split
+      · rename_i heq; rw [val_normalize]; simp only [val, heq]; push_cast; grind
+      · change (Decimal.small m1 e1 h1 _ _ + -(Decimal.big bm be bh2 hz2 hnt2)).val = _
+        rw [val_add, val_neg]; grind
+  | big am ae ah1 hz1 hnt1 =>
+    simp only [sub]; split
+    · rename_i heq; rw [val_normalize]; simp only [val, heq]; push_cast; grind
+    · change (Decimal.big am ae ah1 hz1 hnt1 + -b).val = _
+      rw [val_add, val_neg]; grind
 
 @[simp] theorem val_mul (a b : Decimal) : (a * b).val = a.val * b.val := by
   change (mul a b).val = a.val * b.val
-  unfold mul
-  split
-  · rename_i h
-    simp only [Bool.or_eq_true, decide_eq_true_eq] at h
-    rcases h with ha | hb
-    · simp only [val, ha]; push_cast; grind
-    · simp only [val, hb]; push_cast; grind
-  · rw [val_normalize]; simp only [val, ten_zpow_add]; push_cast; grind
+  cases a with
+  | small m1 e1 h1 _ _ =>
+    cases b with
+    | small m2 e2 h2 _ _ =>
+      simp only [mul]
+      split
+      · rename_i hm0
+        rcases hm0 with h0 | h0 <;> (simp only [val, mantissa, exp, h0]; push_cast; grind)
+      · split
+        · rename_i _ hmul
+          have hpe : (e1 + e2).toInt = e1.toInt + e2.toInt := by
+            rw [Int32.toInt_add]
+            exact bmod32_eq (by unfold InSmall smallELim at h1 h2; omega) (by unfold InSmall smallELim at h1 h2; omega)
+          have hprod := mul_bound_2e9
+            ⟨Int64.le_iff_toInt_le.mp hmul.1, Int64.le_iff_toInt_le.mp hmul.2.1⟩
+            ⟨Int64.le_iff_toInt_le.mp hmul.2.2.1, Int64.le_iff_toInt_le.mp hmul.2.2.2⟩
+          have hp : (m1 * m2).toInt = m1.toInt * m2.toInt := by
+            rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+          split
+          · simp only [val, mantissa, exp, hp, hpe, ten_zpow_add]; push_cast; grind
+          · rw [val_normalize]; simp only [val, mantissa, exp, ten_zpow_add]; push_cast; grind
+        · rw [val_normalize]; simp only [val, mantissa, exp, ten_zpow_add]; push_cast; grind
+    | big _ _ _ _ _ =>
+      simp only [mul]; split
+      · rename_i h; simp only [Bool.or_eq_true, decide_eq_true_eq] at h
+        rcases h with ha | hb
+        · simp only [val, ha]; simp only [mantissa, exp]; push_cast; grind
+        · simp only [val, hb]; simp only [mantissa, exp]; push_cast; grind
+      · rw [val_normalize]; simp only [val, ten_zpow_add]; push_cast; grind
+  | big _ _ _ _ _ =>
+    simp only [mul]; split
+    · rename_i h; simp only [Bool.or_eq_true, decide_eq_true_eq] at h
+      rcases h with ha | hb
+      · simp only [val, ha]; simp only [mantissa, exp]; push_cast; grind
+      · simp only [val, hb]; simp only [mantissa, exp]; push_cast; grind
+    · rw [val_normalize]; simp only [val, ten_zpow_add]; push_cast; grind
 
 private theorem rat_mul_pow_dec (x y : Rat) : ∀ n : Nat, (x * y) ^ n = x ^ n * y ^ n
   | 0 => by simp
@@ -761,11 +1131,11 @@ private theorem rat_mul_pow_dec (x y : Rat) : ∀ n : Nat, (x * y) ^ n = x ^ n *
 @[simp] theorem val_npow (a : Decimal) (n : Nat) : (a.npow n).val = a.val ^ n := by
   unfold npow
   split
-  · rename_i h0; subst h0; simp [val]
+  · rename_i h0; subst h0; simp [val, mantissa, exp]
   · split
     · rename_i hn0 ha0
       obtain ⟨k, hk⟩ : ∃ k, n = k + 1 := ⟨n - 1, by omega⟩
-      rw [hk, Rat.pow_succ]; simp only [val, ha0]; push_cast; grind
+      rw [hk, Rat.pow_succ]; simp only [val, ha0]; simp only [mantissa, exp]; push_cast; grind
     · rw [val_normalize]; simp only [val, rat_mul_pow_dec, ten_zpow_mul_nat]; push_cast; rfl
 
 @[simp] theorem val_ofInt (n : Int) : (ofInt n).val = n := by

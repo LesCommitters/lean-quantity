@@ -70,11 +70,18 @@ instance : One QUnit' := ⟨QUnit'.one⟩
 instance : Inv QUnit' := ⟨QUnit'.inv⟩
 
 instance : CommGroup QUnit' where
-  mul_assoc a b c := QUnit'.ext (Dimension.mul_assoc _ _ _) (by show a.factor * b.factor * c.factor = a.factor * (b.factor * c.factor); grind)
-  mul_comm a b := QUnit'.ext (Dimension.mul_comm _ _) (by show a.factor * b.factor = b.factor * a.factor; grind)
-  one_mul a := QUnit'.ext (Dimension.one_mul _) (by show 1 * a.factor = a.factor; grind)
+  mul_assoc a b c := QUnit'.ext (Dimension.mul_assoc _ _ _) (by
+    change ((a.mul b).mul c).factor = (a.mul (b.mul c)).factor
+    simp only [QUnit'.mul_factor]; grind)
+  mul_comm a b := QUnit'.ext (Dimension.mul_comm _ _) (by
+    change (a.mul b).factor = (b.mul a).factor
+    simp only [QUnit'.mul_factor]; grind)
+  one_mul a := QUnit'.ext (Dimension.one_mul _) (by
+    change (QUnit'.one.mul a).factor = a.factor
+    simp only [QUnit'.mul_factor, QUnit'.one, QUnit'.base]; grind)
   mul_inv a := QUnit'.ext (Dimension.mul_inv _) (by
-    show a.factor * a.factor⁻¹ = 1; have := Rat.ne_of_gt a.pos; grind)
+    change (a.mul a.inv).factor = 1
+    simp only [QUnit'.mul_factor, QUnit'.inv_factor]; have := Rat.ne_of_gt a.pos; grind)
 
 /-- **Positive rationals** under products: the group of unit factors. -/
 abbrev PosRat := {r : Rat // 0 < r}
@@ -91,7 +98,8 @@ instance : CommGroup PosRat where
 def unitDimension : GroupHom QUnit' Dimension := ⟨QUnit'.dimension, rfl, fun _ _ => rfl⟩
 
 /-- **A unit's factor** is a morphism to the positive rationals. -/
-def unitFactor : GroupHom QUnit' PosRat := ⟨fun u => ⟨u.factor, u.pos⟩, rfl, fun _ _ => rfl⟩
+def unitFactor : GroupHom QUnit' PosRat :=
+  ⟨fun u => ⟨u.factor, u.pos⟩, rfl, fun a b => Subtype.ext (QUnit'.mul_factor a b)⟩
 
 /-- **Values multiply along dimensions**: `value (x·y) = value x · value y`, the product landing in the product of the
 dimensions (a graded morphism). -/
