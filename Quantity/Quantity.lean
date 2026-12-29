@@ -2244,6 +2244,8 @@ amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km
       let ne : Int32 := ex - ey - Int32.ofInt (shift : Int)
       if hrem1 : rem' = 1 then
         .ok (makeSmallFast num' ne ⟨uDiv, hdu⟩)
+      else if hfast : uDiv.pow10 = 0 ∧ 1 < rem' ∧ rem' % 10 ≠ 0 then
+        .ok (makeSmallFast num' ne ⟨QUnit'.ofInvNat uDiv.dimension rem' hfast.2.1 hfast.2.2, by simp [hdu]⟩)
       else
         let hpos : (0 : Rat) < (1 : Rat) / (rem' : Rat) := by
           have : 0 < rem' := by
@@ -2390,11 +2392,21 @@ theorem divide_value {x : Quantity a κ₁} {y : Quantity b κ₂} {r} (h : divi
           simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.div_factor]
           rw [hrem1] at hrem_rat; push_cast at hrem_rat ⊢
           grind
-        · simp only [Except.ok.injEq] at h; subst h
-          rw [makeSmallFast_value, hnum, hne]
-          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.times, QUnit'.ofFactor_factor, QUnit'.div_factor]
-          push_cast
-          grind
+        · split at h
+          · rename_i _ hfast
+            simp only [Except.ok.injEq] at h; subst h
+            rw [makeSmallFast_value, hnum, hne]
+            have hduf : (ux.div uy).factor = 1 := QUnit'.factor_eq_one_of_pow10_zero hfast.1
+            have huxuy : ux.factor = uy.factor := by
+              rw [QUnit'.div_factor] at hduf; grind
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.ofInvNat_factor]
+            rw [huxuy]; push_cast
+            grind
+          · simp only [Except.ok.injEq] at h; subst h
+            rw [makeSmallFast_value, hnum, hne]
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, QUnit'.times, QUnit'.ofFactor_factor, QUnit'.div_factor]
+            push_cast
+            grind
       · simp only [Except.ok.injEq] at h; subst h
         exact divide_fallback_value (fun hz => hmy0 ((int64_val_zero_iff my ey).mp hz))
   | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. =>
@@ -2415,7 +2427,7 @@ theorem divide_divisionByZero {x : Quantity a κ₁} {y : Quantity b κ₂} :
     · rename_i h0; simp [h0]
     · rename_i hne
       split
-      · split <;> (try split) <;> simp [Decimal.i64Zero] <;> exact hne
+      · split <;> (try split) <;> (try split) <;> simp [Decimal.i64Zero] <;> exact hne
       · simp only [reduceCtorEq, false_iff]; exact hne
   | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. =>
     simp only [divide]; split <;> simp_all
@@ -2428,7 +2440,7 @@ theorem divide_ok {x : Quantity a κ₁} {y : Quantity b κ₂} (h : y.value ≠
     have hne : my ≠ Decimal.i64Zero := fun hz => h ((int64_val_zero_iff my ey).mpr hz)
     simp only [divide, hne, ↓reduceIte]
     split
-    · split <;> (try split) <;> exact ⟨_, rfl⟩
+    · split <;> (try split) <;> (try split) <;> exact ⟨_, rfl⟩
     · exact ⟨_, rfl⟩
   | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. =>
     simp only [divide, h, ↓reduceIte]; exact ⟨_, rfl⟩

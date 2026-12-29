@@ -139,6 +139,30 @@ structure QUnit' where
   pow10_eq : pow10 = factorPow10 factor := by rfl
   smallInt_eq : smallInt = factorSmallInt factor := by rfl
 
+/-- Zero-`Rat.div`, zero-`gcd`, zero-`factorPow10` constructor for `1 / d` factor when `d > 1` and `d % 10 ≠ 0`. -/
+def QUnit'.ofInvNat (k : Dimension) (d : Nat) (hgt : 1 < d) (hmod : d % 10 ≠ 0) : QUnit' :=
+  let r : Rat := ⟨1, d, by omega, by simp⟩
+  have hpos : (0 : Rat) < r := by
+    have h1 : r = (1 : Rat) / (d : Rat) := by
+      have := Rat.num_divInt_den r; rw [Rat.divInt_eq_div] at this
+      push_cast at this; exact this.symm
+    rw [h1, Rat.div_def]; exact Rat.mul_pos (by decide) (Rat.inv_pos.2 (by exact_mod_cast (show 0 < d by omega)))
+  have hp10 : notPow10 = factorPow10 r := by
+    simp [factorPow10, pow10Nat, r, show d ≠ 1 by omega, hmod]
+  have hsi : (0 : Int64) = factorSmallInt r := by
+    simp [factorSmallInt, r, show d ≠ 1 by omega]
+  ⟨k, r, hpos, notPow10, 0, hp10, hsi⟩
+
+@[simp] theorem QUnit'.ofInvNat_dimension (k : Dimension) (d : Nat) (hgt : 1 < d) (hmod : d % 10 ≠ 0) :
+    (QUnit'.ofInvNat k d hgt hmod).dimension = k := rfl
+
+@[simp] theorem QUnit'.ofInvNat_factor (k : Dimension) (d : Nat) (hgt : 1 < d) (hmod : d % 10 ≠ 0) :
+    (QUnit'.ofInvNat k d hgt hmod).factor = (1 : Rat) / (d : Rat) := by
+  unfold QUnit'.ofInvNat; dsimp only
+  have h := Rat.num_divInt_den (⟨1, d, by omega, by simp⟩ : Rat)
+  rw [Rat.divInt_eq_div] at h
+  push_cast at h; exact h.symm
+
 def QUnit'.ofFactor (k : Dimension) (f : Rat) (h : 0 < f) : QUnit' :=
   ⟨k, f, h, factorPow10 f, factorSmallInt f, rfl, rfl⟩
 
