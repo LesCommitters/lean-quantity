@@ -77,11 +77,14 @@ theorem int_mul_in {v f : Rat} (n : Int) (h : IsDecimal (v / f)) : IsDecimal ((n
 /-- **Rounds to a whole number of quanta** by a mode, in the common unit: `outOfDomain` unless the quantum is
 positive. -/
 def round (x quantum : Quantity k κ) (mode : RoundingMode) : Outcome (Quantity k κ) :=
-  if quantum.value ≤ 0 then .error .outOfDomain else
-  if mode = .unnecessary ∧ (x.value / quantum.value).den ≠ 1 then .error .inexact else
-  let c := common x.qunit quantum.qunit
-  .ok ((ofValue c.1 (roundRat (x.value / quantum.value) mode * quantum.value)
-    (int_mul_in _ (common_in x quantum).2)))
+  match x.roundSmall? quantum mode with
+  | some r => .ok r
+  | none =>
+    if quantum.value ≤ 0 then .error .outOfDomain else
+    if mode = .unnecessary ∧ (x.value / quantum.value).den ≠ 1 then .error .inexact else
+    let c := common x.qunit quantum.qunit
+    .ok ((ofValue c.1 (roundRat (x.value / quantum.value) mode * quantum.value)
+      (int_mul_in _ (common_in x quantum).2)))
 
 /-- **An exact value rounded to a whole number of quanta** by a mode, in the quantum's unit: `outOfDomain` unless the
 quantum is positive, `inexact` for a rounding `unnecessary` that would change it. -/
@@ -92,7 +95,9 @@ def roundValue (v : Rat) (quantum : Quantity k κ) (mode : RoundingMode) : Outco
 
 /-- **A conversion rounded to a quantum** (quantity-spec D84): the multiple of the quantum the mode chooses. -/
 def convertRoundedTo (x quantum : Quantity k κ) (mode : RoundingMode) : Outcome (Quantity k κ) :=
-  roundValue x.value quantum mode
+  match x.roundSmall? quantum mode with
+  | some r => .ok r
+  | none => roundValue x.value quantum mode
 
 /-- **A quotient rounded to a quantum** of its dimension: `outOfDomain` unless the quantum is positive, then
 `divisionByZero` for a zero divisor. -/
@@ -114,18 +119,31 @@ def truncate (x quantum : Quantity k κ) : Outcome (Quantity k κ) := round x qu
 
 theorem round_outOfDomain {x quantum : Quantity k κ} {mode} :
     round x quantum mode = .error .outOfDomain ↔ quantum.value ≤ 0 := by
-  unfold round; split
-  · simp_all
-  · split <;> simp_all
+  unfold round
+  cases h : x.roundSmall? quantum mode with
+  | some r =>
+    have ⟨hq, _, _⟩ := roundSmall?_spec h
+    simp only [reduceCtorEq, false_iff]; exact Rat.not_le.2 hq
+  | none =>
+    simp only; split
+    · simp_all
+    · split <;> simp_all
 
 theorem round_eq {x quantum r : Quantity k κ} {mode} (h : round x quantum mode = .ok r) :
     0 < quantum.value ∧ r.value = roundRat (x.value / quantum.value) mode * quantum.value := by
-  unfold round at h; split at h
-  · simp at h
-  · rename_i hq; split at h
+  unfold round at h
+  cases hs : x.roundSmall? quantum mode with
+  | some r' =>
+    rw [hs] at h; simp only [Except.ok.injEq] at h; subst h
+    have ⟨hq, hv, _⟩ := roundSmall?_spec hs
+    exact ⟨hq, hv⟩
+  | none =>
+    rw [hs] at h; simp only at h; split at h
     · simp at h
-    · simp only [Except.ok.injEq] at h; subst h
-      exact ⟨Rat.not_le.1 hq, value_ofValue ..⟩
+    · rename_i hq; split at h
+      · simp at h
+      · simp only [Except.ok.injEq] at h; subst h
+        exact ⟨Rat.not_le.1 hq, value_ofValue ..⟩
 
 /-- **A whole number of quanta.** -/
 theorem round_multiple {x quantum r : Quantity k κ} {mode} (h : round x quantum mode = .ok r) :

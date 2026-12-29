@@ -1145,28 +1145,39 @@ number, so past it a short call would build a number of millions of digits (`con
 `10^11` decimals panicked); the rounding is refused (`outOfRange`). -/
 def maxScale : Nat := 1000000
 
+private def i64One : Int64 := 1
+private def i64Two : Int64 := 2
+private def i32Neg18 : Int32 := -18
+private def i32MinE : Int32 := -500000000
+private def i32MaxE : Int32 := 500000000
+private theorem i64One_eq : i64One.toInt = 1 := by decide
+private theorem i64Two_eq : i64Two.toInt = 2 := by decide
+private theorem i32Neg18_eq : i32Neg18.toInt = -18 := by decide
+private theorem i32MinE_eq : i32MinE.toInt = -500000000 := by decide
+private theorem i32MaxE_eq : i32MaxE.toInt = 500000000 := by decide
+
 private def roundInt64Div (m p : Int64) (mode : RoundingMode) : Int64 :=
   let q := m / p
   let r := m % p
-  let f : Int64 := if r < Decimal.i64Zero then q - (1 : Int64) else q
+  let f : Int64 := if r < Decimal.i64Zero then q - i64One else q
   let rem : Int64 := if r < Decimal.i64Zero then r + p else r
   match mode with
   | .floor => f
-  | .ceil => if rem == Decimal.i64Zero then f else f + (1 : Int64)
-  | .toZero | .unnecessary => if m ≥ Decimal.i64Zero then f else if rem == Decimal.i64Zero then f else f + (1 : Int64)
-  | .fromZero => if m ≥ Decimal.i64Zero then (if rem == Decimal.i64Zero then f else f + (1 : Int64)) else f
+  | .ceil => if rem == Decimal.i64Zero then f else f + i64One
+  | .toZero | .unnecessary => if m ≥ Decimal.i64Zero then f else if rem == Decimal.i64Zero then f else f + i64One
+  | .fromZero => if m ≥ Decimal.i64Zero then (if rem == Decimal.i64Zero then f else f + i64One) else f
   | _ =>
     let twice : Int64 := rem + rem
     if twice < p then f
-    else if p < twice then f + (1 : Int64)
+    else if p < twice then f + i64One
     else
       match mode with
-      | .halfCeil => f + (1 : Int64)
+      | .halfCeil => f + i64One
       | .halfFloor => f
-      | .halfToZero => if m ≥ Decimal.i64Zero then f else f + (1 : Int64)
-      | .halfFromZero => if m ≥ Decimal.i64Zero then f + (1 : Int64) else f
-      | .halfEven => if (f % (2 : Int64)) == Decimal.i64Zero then f else f + (1 : Int64)
-      | _ => if (f % (2 : Int64)) == Decimal.i64Zero then f + (1 : Int64) else f
+      | .halfToZero => if m ≥ Decimal.i64Zero then f else f + i64One
+      | .halfFromZero => if m ≥ Decimal.i64Zero then f + i64One else f
+      | .halfEven => if (f % i64Two) == Decimal.i64Zero then f else f + i64One
+      | _ => if (f % i64Two) == Decimal.i64Zero then f + i64One else f
 
 private theorem rat_floor_eq_of_bounds {x : Rat} {f : Int} (h1 : (f : Rat) ≤ x) (h2 : x < (f : Rat) + 1) :
     x.floor = f := by
@@ -1543,6 +1554,104 @@ theorem convertRounded_within (q : Quantity k κ) (u : QUnit k) (scale : Nat) (m
   have b2 := Rat.mul_lt_mul_of_pos_right a2 hc
   rw [Rat.one_mul] at b1 b2
   exact ⟨b1, b2⟩
+
+/-- Unboxed `Int64` fast path for `Quantity.round` and `Quantity.convertRoundedTo` when `x` and `quantum` are
+`.mkSmall` in the same decimal unit (`ux.pow10 = uq.pow10 ≠ notPow10`) and `quantum` is a power-of-10 step (`mq = 1`). -/
+@[no_expose] def roundSmall? (x quantum : Quantity k κ) (mode : RoundingMode) : Option (Quantity k κ) :=
+  match x, quantum with
+  | .mkSmall ux mx ex _ _ _ _, .mkSmall uq mq eq hdq _ _ _ =>
+    if mode != .unnecessary && ux.pow10 != notPow10 && ux.pow10 == uq.pow10 && mq == i64One then
+      if smallNegMLim64 ≤ mx ∧ mx ≤ smallMLim64 ∧
+          i32MinE ≤ ex ∧ ex ≤ i32MaxE ∧
+          i32MinE ≤ eq ∧ eq ≤ i32MaxE then
+        let shift : Int32 := ex - eq
+        if i32Neg18 ≤ shift ∧ shift < Decimal.i32Zero then
+          let k' : Nat := (-shift.toInt).toNat
+          let p : Int64 := (pow10U64Q k').toInt64
+          let r : Int64 := roundInt64Div mx p mode
+          some (makeSmallFast r eq ⟨uq, hdq⟩).adopt
+        else if Decimal.i32Zero ≤ shift then
+          some x
+        else none
+      else none
+    else none
+  | _, _ => none
+
+theorem roundSmall?_spec {x quantum r : Quantity k κ} {mode} (h : roundSmall? x quantum mode = some r) :
+    0 < quantum.value ∧ r.value = roundRat (x.value / quantum.value) mode * quantum.value ∧
+    mode ≠ .unnecessary := by
+  match x, quantum with
+  | .mkSmall ux mx ex hdx h1 hz1 hnt1, .mkSmall uq mq eq hdq h2 hz2 hnt2 =>
+    simp only [roundSmall?] at h
+    split at h
+    · rename_i hcond
+      simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hcond
+      obtain ⟨⟨⟨hmode, huxp⟩, hpEq⟩, hmq1⟩ := hcond
+      have hmq_int : mq.toInt = 1 := by rw [hmq1]; exact i64One_eq
+      have hqpos : (0 : Rat) < (Quantity.mkSmall uq mq eq hdq h2 hz2 hnt2 : Quantity k κ).value := by
+        simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hmq_int]
+        exact Rat.mul_pos (Rat.mul_pos (by decide) (Rat.zpow_pos (by decide : (0 : Rat) < 10))) uq.pos
+      have huxf : ux.factor = uq.factor := by
+        have ⟨h1f, _, _⟩ := ux.pow10_spec huxp
+        have ⟨h2f, _, _⟩ := uq.pow10_spec (by rw [← hpEq]; exact huxp)
+        rw [h1f, h2f, hpEq]
+      split at h
+      · rename_i hbnd
+        have hmx1 : -(4000000000000000000 : Int) ≤ mx.toInt := Int64.le_iff_toInt_le.mp hbnd.1
+        have hmx2 : mx.toInt ≤ 4000000000000000000 := Int64.le_iff_toInt_le.mp hbnd.2.1
+        have hex1 : -(500000000 : Int) ≤ ex.toInt := by have := Int32.le_iff_toInt_le.mp hbnd.2.2.1; rw [i32MinE_eq] at this; exact this
+        have hex2 : ex.toInt ≤ 500000000 := by have := Int32.le_iff_toInt_le.mp hbnd.2.2.2.1; rw [i32MaxE_eq] at this; exact this
+        have heq1 : -(500000000 : Int) ≤ eq.toInt := by have := Int32.le_iff_toInt_le.mp hbnd.2.2.2.2.1; rw [i32MinE_eq] at this; exact this
+        have heq2 : eq.toInt ≤ 500000000 := by have := Int32.le_iff_toInt_le.mp hbnd.2.2.2.2.2; rw [i32MaxE_eq] at this; exact this
+        have hsh_eq : (ex - eq).toInt = ex.toInt - eq.toInt := by
+          rw [Int32.toInt_sub]; exact bmod32_eq (by omega) (by omega)
+        have hqne : uq.factor ≠ 0 := Rat.ne_of_gt uq.pos
+        have h10eq_ne : (10 : Rat) ^ eq.toInt ≠ 0 := Rat.ne_of_gt (Rat.zpow_pos (by decide : (0 : Rat) < 10))
+        have hratio : (Quantity.mkSmall ux mx ex hdx h1 hz1 hnt1 : Quantity k κ).value /
+            (Quantity.mkSmall uq mq eq hdq h2 hz2 hnt2 : Quantity k κ).value =
+            (mx.toInt : Rat) * (10 : Rat) ^ (ex.toInt - eq.toInt) := by
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hmq_int, huxf]
+          have h10sub : (10 : Rat) ^ ex.toInt = (10 : Rat) ^ (ex.toInt - eq.toInt) * (10 : Rat) ^ eq.toInt := by
+            rw [← ten_zpow_add]; congr 1; omega
+          rw [h10sub]; push_cast; grind
+        split at h
+        · rename_i hsh
+          simp only [Option.some.injEq] at h; subst h
+          have hsh1 : -(18 : Int) ≤ (ex - eq).toInt := by have := Int32.le_iff_toInt_le.mp hsh.1; rw [i32Neg18_eq] at this; exact this
+          have hsh2 : (ex - eq).toInt < 0 := by have := Int32.lt_iff_toInt_lt.mp hsh.2; rw [Decimal.i32Zero_eq, Int32.toInt_zero] at this; exact this
+          have hk1 : 1 ≤ (-(ex - eq).toInt).toNat := by omega
+          have hk2 : (-(ex - eq).toInt).toNat ≤ 18 := by omega
+          have ⟨hp_eq, hp_b1, hp_b2⟩ := pow10U64Q_toInt64 _ hk1 hk2
+          have hrr := roundInt64Div_eq_roundRat mx _ mode ⟨hmx1, hmx2⟩ ⟨hp_b1, hp_b2⟩
+          refine ⟨hqpos, ?_, hmode⟩
+          rw [value_adopt, makeSmallFast_value, hrr, hratio]
+          have hdiv_eq : (mx.toInt : Rat) / (((pow10U64Q (-(ex - eq).toInt).toNat).toInt64).toInt : Rat) =
+              (mx.toInt : Rat) * (10 : Rat) ^ (ex.toInt - eq.toInt) := by
+            rw [hp_eq]
+            have h10k : (((10 : Int) ^ (-(ex - eq).toInt).toNat : Int) : Rat) =
+                (10 : Rat) ^ ((-(ex - eq).toInt).toNat : Int) := by push_cast; rw [Rat.zpow_natCast]
+            rw [h10k, show ((-(ex - eq).toInt).toNat : Int) = -(ex.toInt - eq.toInt) by omega]
+            rw [Rat.div_def, ← Rat.zpow_neg, Int.neg_neg]
+          rw [hdiv_eq]
+          simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hmq_int]
+          push_cast; grind
+        · split at h
+          · rename_i _ hge
+            simp only [Option.some.injEq] at h; subst h
+            have hge0 : 0 ≤ ex.toInt - eq.toInt := by
+              have := Int32.le_iff_toInt_le.mp hge; rw [Decimal.i32Zero_eq, Int32.toInt_zero, hsh_eq] at this; exact this
+            refine ⟨hqpos, ?_, hmode⟩
+            rw [hratio]
+            have hexact : (mx.toInt : Rat) * (10 : Rat) ^ (ex.toInt - eq.toInt) =
+                ((mx.toInt * (10 : Int) ^ (ex.toInt - eq.toInt).toNat : Int) : Rat) := by
+              push_cast; rw [← Rat.zpow_natCast, show ((ex.toInt - eq.toInt).toNat : Int) = ex.toInt - eq.toInt by omega]
+            rw [hexact, roundRat_int, ← hexact, ← hratio]
+            have hqne_v : (Quantity.mkSmall uq mq eq hdq h2 hz2 hnt2 : Quantity k κ).value ≠ 0 := Rat.ne_of_gt hqpos
+            grind
+          · cases h
+      · cases h
+    · cases h
+  | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. => cases h
 
 /-! ## The common unit of two units of a dimension -/
 
