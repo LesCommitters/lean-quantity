@@ -441,15 +441,25 @@ theorem largestRemainder_within (size : Nat) (ws : List Nat) (i : Nat) (h : i < 
 `outOfDomain` unless the quantum is positive and divides the quantity, and when the ratios sum to zero (all-zero
 weights, or none, are an invalid parameter; a zero divisor is a quantity). -/
 def allocate (x : Quantity k κ) (ratios : List Nat) (quantum : Quantity k κ) : Outcome (List (Quantity k κ)) :=
-  if quantum.value ≤ 0 then .error .outOfDomain else
-  let t := x.value / quantum.value
-  if t.den ≠ 1 then .error .outOfDomain else
-  if ratios.sum = 0 then .error .outOfDomain else
-  let c := common x.qunit quantum.qunit
-  let shares := largestRemainder t.num.natAbs ratios
-  let sign : Int := if t.num < 0 then -1 else 1
-  .ok (shares.map fun (s : Nat) => (ofValue c.1 (((sign * (s : Int) : Int) : Rat) * quantum.value)
-    (int_mul_in _ (common_in x quantum).2)))
+  match x.allocateSmallMeta? quantum with
+  | some (t, eq, u) =>
+    if ratios.sum = 0 then .error .outOfDomain else
+    let neg : Bool := t < Decimal.i64Zero
+    let size : Nat := (if neg then (-t).toUInt64 else t.toUInt64).toNat
+    let shares := largestRemainder size ratios
+    .ok (shares.map fun (s : Nat) =>
+      let sm : Int64 := if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)
+      (makeSmallFast sm eq u).adopt)
+  | none =>
+    if quantum.value ≤ 0 then .error .outOfDomain else
+    let t := x.value / quantum.value
+    if t.den ≠ 1 then .error .outOfDomain else
+    if ratios.sum = 0 then .error .outOfDomain else
+    let c := common x.qunit quantum.qunit
+    let shares := largestRemainder t.num.natAbs ratios
+    let sign : Int := if t.num < 0 then -1 else 1
+    .ok (shares.map fun (s : Nat) => (ofValue c.1 (((sign * (s : Int) : Int) : Rat) * quantum.value)
+      (int_mul_in _ (common_in x quantum).2)))
 
 /-- `n` equal parts. -/
 def split (x : Quantity k κ) (parts : Nat) (quantum : Quantity k κ) : Outcome (List (Quantity k κ)) :=
@@ -470,34 +480,94 @@ theorem rat_num_of_den_one {t : Rat} (h : t.den = 1) : (t.num : Rat) = t := by
   conv => rhs; rw [rat_eq_num_div_den t, h]
   rw [show ((1 : Nat) : Rat) = 1 from rfl]; grind
 
+private theorem nat_le_list_sum : ∀ {l : List Nat} {s : Nat}, s ∈ l → s ≤ l.sum
+  | [], _, h => nomatch h
+  | a :: l, s, h => by
+    rcases List.mem_cons.mp h with rfl | h'
+    · simp only [List.sum_cons]; omega
+    · have := nat_le_list_sum h'; simp only [List.sum_cons]; omega
+
 /-- **The parts sum to the whole.** -/
 theorem allocate_sum {x quantum : Quantity k κ} {ratios : List Nat} {ps} (h : allocate x ratios quantum = .ok ps) :
     (ps.map value).sum = x.value := by
   unfold allocate at h
-  split at h; · simp at h
-  rename_i hq
-  dsimp only at h
-  split at h; · simp at h
-  rename_i ht
-  split at h; · simp at h
-  rename_i hr
-  simp only [Except.ok.injEq] at h; subst h
-  simp only [List.map_map, Function.comp_def, value_ofValue]
-  rw [sum_map_mul_right]
-  have hsum : ((largestRemainder (x.value / quantum.value).num.natAbs ratios).map fun (s : Nat) =>
-      ((if (x.value / quantum.value).num < 0 then -1 else 1 : Int) * (s : Int))).sum =
-      (if (x.value / quantum.value).num < 0 then -1 else 1 : Int) * (x.value / quantum.value).num.natAbs := by
-    rw [sum_map_mul_int, largestRemainder_sum (x.value / quantum.value).num.natAbs ratios (by omega)]
-  rw [hsum]
-  have hd : (x.value / quantum.value).den = 1 := Decidable.not_not.1 ht
-  have hnum : ((if (x.value / quantum.value).num < 0 then -1 else 1 : Int) *
-      ((x.value / quantum.value).num.natAbs : Int)) = (x.value / quantum.value).num := by
-    split <;> omega
-  have e := rat_eq_num_div_den (x.value / quantum.value)
-  rw [hd] at e
-  have hq' := Rat.not_le.1 hq
-  rw [hnum]
-  rw [rat_num_of_den_one hd]; have := Rat.ne_of_gt hq'; grind
+  cases hm : x.allocateSmallMeta? quantum with
+  | some m =>
+    rcases m with ⟨t, eq, u⟩
+    rw [hm] at h; simp only at h
+    split at h; · cases h
+    rename_i hr
+    simp only [Except.ok.injEq] at h; subst h
+    have ⟨_, hxval, hqval, ht1, ht2⟩ := allocateSmallMeta?_spec hm
+    let neg : Bool := decide (t < Decimal.i64Zero)
+    let size : Nat := (if neg then (-t).toUInt64 else t.toUInt64).toNat
+    have hsize_eq : (if neg then -(size : Int) else (size : Int)) = t.toInt ∧ size ≤ 4000000000000000000 := by
+      dsimp only [size, neg]; split
+      · rename_i hn
+        have hlt0 : t.toInt < 0 := Int64.lt_iff_toInt_lt.mp (of_decide_eq_true hn)
+        have hnt : (-t).toInt = -t.toInt := by rw [Int64.toInt_neg]; exact Int.bmod_eq_of_le (by omega) (by omega)
+        have := Decimal.int64_toUInt64_toNat_of_nonneg (-t) (by omega); omega
+      · rename_i hn
+        have hge0 : 0 ≤ t.toInt := by
+          have : ¬(t < Decimal.i64Zero) := fun hc => hn (decide_eq_true hc)
+          have := mt Int64.lt_iff_toInt_lt.mpr this; rw [Decimal.i64Zero_eq, Int64.toInt_zero] at this; omega
+        have := Decimal.int64_toUInt64_toNat_of_nonneg t hge0; omega
+    have hshares_sum : (largestRemainder size ratios).sum = size := largestRemainder_sum size ratios (by omega)
+    have hle_size : ∀ s ∈ largestRemainder size ratios, s ≤ size := by
+      intro s hs
+      have h1 : s ≤ (largestRemainder size ratios).sum := nat_le_list_sum hs
+      omega
+    have hmap_val : ((largestRemainder size ratios).map fun (s : Nat) =>
+        ((makeSmallFast (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)) eq u).adopt : Quantity k κ).value) =
+        ((largestRemainder size ratios).map fun (s : Nat) =>
+          (((if neg then -1 else 1 : Int) * (s : Int) : Int) : Rat) * quantum.value) := by
+      apply List.map_congr_left
+      intro s hs
+      have hsl : s ≤ 4000000000000000000 := Nat.le_trans (hle_size s hs) hsize_eq.2
+      have hsz64 : (Int64.size : Int) = 18446744073709551616 := by decide
+      have hs64 : (Int64.ofInt (s : Int)).toInt = (s : Int) := by
+        rw [Int64.toInt_ofInt]; exact Int.bmod_eq_of_le (by rw [hsz64]; omega) (by rw [hsz64]; omega)
+      rw [value_adopt, makeSmallFast_value, hqval]
+      have hsm : (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)).toInt =
+          (if neg then -1 else 1 : Int) * (s : Int) := by
+        split
+        · rw [Int64.toInt_neg, hs64]
+          change (-(s : Int)).bmod (2 ^ 64) = -1 * (s : Int)
+          rw [Int.bmod_eq_of_le (by omega) (by omega)]; omega
+        · rw [hs64]; omega
+      rw [hsm]; grind
+    rw [List.map_map]
+    change ((largestRemainder size ratios).map fun (s : Nat) =>
+      ((makeSmallFast (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)) eq u).adopt : Quantity k κ).value).sum = x.value
+    rw [hmap_val, sum_map_mul_right, sum_map_mul_int, hshares_sum, hxval]
+    have ht_eq : ((if neg then -1 else 1 : Int) * (size : Int)) = t.toInt := by
+      rw [← hsize_eq.1]; split <;> omega
+    rw [ht_eq]
+  | none =>
+    rw [hm] at h; simp only at h
+    split at h; · simp at h
+    rename_i hq
+    split at h; · simp at h
+    rename_i ht
+    split at h; · simp at h
+    rename_i hr
+    simp only [Except.ok.injEq] at h; subst h
+    simp only [List.map_map, Function.comp_def, value_ofValue]
+    rw [sum_map_mul_right]
+    have hsum : ((largestRemainder (x.value / quantum.value).num.natAbs ratios).map fun (s : Nat) =>
+        ((if (x.value / quantum.value).num < 0 then -1 else 1 : Int) * (s : Int))).sum =
+        (if (x.value / quantum.value).num < 0 then -1 else 1 : Int) * (x.value / quantum.value).num.natAbs := by
+      rw [sum_map_mul_int, largestRemainder_sum (x.value / quantum.value).num.natAbs ratios (by omega)]
+    rw [hsum]
+    have hd : (x.value / quantum.value).den = 1 := Decidable.not_not.1 ht
+    have hnum : ((if (x.value / quantum.value).num < 0 then -1 else 1 : Int) *
+        ((x.value / quantum.value).num.natAbs : Int)) = (x.value / quantum.value).num := by
+      split <;> omega
+    have e := rat_eq_num_div_den (x.value / quantum.value)
+    rw [hd] at e
+    have hq' := Rat.not_le.1 hq
+    rw [hnum]
+    rw [rat_num_of_den_one hd]; have := Rat.ne_of_gt hq'; grind
 
 /-! ## Partition into bands -/
 
