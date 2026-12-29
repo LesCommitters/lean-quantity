@@ -808,7 +808,7 @@ def allocate (x : @& Quantity k κ) (ratios : @& List Nat) (quantum : @& Quantit
     let shares := largestRemainder size ratios
     .ok (shares.map fun (s : Nat) =>
       let sm : Int64 := if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)
-      (makeSmallFast sm eq u).adopt)
+      makeSmallFastK sm eq u)
   | none =>
     if quantum.value ≤ 0 then .error .outOfDomain else
     let t := x.value / quantum.value
@@ -877,7 +877,7 @@ theorem allocate_sum {x quantum : Quantity k κ} {ratios : List Nat} {ps} (h : a
       have h1 : s ≤ (largestRemainder size ratios).sum := nat_le_list_sum hs
       omega
     have hmap_val : ((largestRemainder size ratios).map fun (s : Nat) =>
-        ((makeSmallFast (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)) eq u).adopt : Quantity k κ).value) =
+        (makeSmallFastK (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)) eq u : Quantity k κ).value) =
         ((largestRemainder size ratios).map fun (s : Nat) =>
           (((if neg then -1 else 1 : Int) * (s : Int) : Int) : Rat) * quantum.value) := by
       apply List.map_congr_left
@@ -886,7 +886,7 @@ theorem allocate_sum {x quantum : Quantity k κ} {ratios : List Nat} {ps} (h : a
       have hsz64 : (Int64.size : Int) = 18446744073709551616 := by decide
       have hs64 : (Int64.ofInt (s : Int)).toInt = (s : Int) := by
         rw [Int64.toInt_ofInt]; exact Int.bmod_eq_of_le (by rw [hsz64]; omega) (by rw [hsz64]; omega)
-      rw [value_adopt, makeSmallFast_value, hqval]
+      rw [makeSmallFastK_value, hqval]
       have hsm : (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)).toInt =
           (if neg then -1 else 1 : Int) * (s : Int) := by
         split
@@ -897,7 +897,7 @@ theorem allocate_sum {x quantum : Quantity k κ} {ratios : List Nat} {ps} (h : a
       rw [hsm]; grind
     rw [List.map_map]
     change ((largestRemainder size ratios).map fun (s : Nat) =>
-      ((makeSmallFast (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)) eq u).adopt : Quantity k κ).value).sum = x.value
+      (makeSmallFastK (if neg then -(Int64.ofInt (s : Int)) else Int64.ofInt (s : Int)) eq u : Quantity k κ).value).sum = x.value
     rw [hmap_val, sum_map_mul_right, sum_map_mul_int, hshares_sum, hxval]
     have ht_eq : ((if neg then -1 else 1 : Int) * (size : Int)) = t.toInt := by
       rw [← hsize_eq.1]; split <;> omega

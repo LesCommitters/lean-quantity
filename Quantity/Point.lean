@@ -86,7 +86,7 @@ def amount (p : Point k) : Outcome Decimal := (p.offset.convert p.scale.unit).ma
     intro h; subst h; simp [Quantity.equiv])
 
 /-- **The difference of two points**: a quantity, whatever their scales. -/
-def difference (p q : @& Point k) : Quantity k :=
+@[inline] def difference (p q : @& Point k) : Quantity k :=
   if sameOriginFast p.scale q.scale then p.offset - q.offset
   else (p.offset - q.offset) + (p.scale.origin - q.scale.origin)
 

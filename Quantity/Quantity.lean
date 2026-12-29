@@ -555,6 +555,34 @@ theorem makeSmallFast_value (m : Int64) (e : Int32) (u : QUnit k) :
 @[simp] theorem value_adopt (q : Quantity k) : (q.adopt : Quantity k κ).value = q.value := by
   simp only [value, adopt_unit, adopt_amount]
 
+/-- Direct unboxed constructor for `Quantity k κ` avoiding `.adopt` on the 90% non-div-10 fast path. -/
+@[no_expose] def makeSmallFastK (m : Int64) (e : Int32) (u : @& QUnit k) : Quantity k κ :=
+  if hm : m = Decimal.i64Zero then
+    .mkSmall u.1 Decimal.i64Zero Decimal.i32Zero u.2 (by decide) (fun _ => rfl) (fun h0 => absurd rfl h0)
+  else if hok : smallNegMLim64 ≤ m ∧ m ≤ smallMLim64 ∧ smallNegELim32 ≤ e ∧ e ≤ smallELim32 then
+    if hnt : Decimal.notDiv10 m = true then
+      .mkSmall u.1 m e u.2
+        ⟨Int64.le_iff_toInt_le.mp hok.1, Int64.le_iff_toInt_le.mp hok.2.1,
+         Int32.le_iff_toInt_le.mp hok.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2⟩
+        (fun h0 => absurd h0 hm)
+        (fun _ => Decimal.notDiv10_spec hnt hok.1)
+    else
+      (makeSmallFast m e u).adopt
+  else
+    (makeSmallFast m e u).adopt
+
+theorem makeSmallFastK_value (m : Int64) (e : Int32) (u : QUnit k) :
+    (makeSmallFastK m e u : Quantity k κ).value = (m.toInt : Rat) * (10 : Rat) ^ e.toInt * u.1.factor := by
+  unfold makeSmallFastK; split
+  · rename_i hm
+    simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hm, Decimal.i64Zero_eq]
+    push_cast; grind
+  · split
+    · split
+      · rfl
+      · rw [value_adopt, makeSmallFast_value]
+    · rw [value_adopt, makeSmallFast_value]
+
 /-- **Drops the kind**: the same value, of no kind. Crossing from one kind to another is explicit: `forget`, then
 `asKind`. -/
 @[no_expose] def forget : Quantity k κ → Quantity k
