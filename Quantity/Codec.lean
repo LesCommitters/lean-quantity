@@ -1340,8 +1340,8 @@ def Codec.shortSymTable (v : Vocabulary) (n : Notation) (units : Std.HashMap Str
 /-- Zero-backtracking, zero-ByteArray-copy ASCII/UTF-8 fast path for `<sign><digits[.frac]> <symbol|a/b>`
 (exact agreement with `readTextWith`). Uses the 64-slot packed-`UInt64` cache for 1..8 byte symbols
 (zero `String` allocation, zero `HashMap` lookup, zero `v.kindOf?` scan), falling back to `units` HashMap. -/
-def readSimpleFast (v : Vocabulary) (n : Notation) (units : Std.HashMap String QUnit') (t : String)
-    (shortKeys : Array UInt64 := #[]) (shortVals : Array (Option (QUnit' × Option String)) := #[]) : Option Decoded := Id.run do
+def readSimpleFast (v : @& Vocabulary) (n : @& Notation) (units : @& Std.HashMap String QUnit') (t : @& String)
+    (shortKeys : @& Array UInt64 := #[]) (shortVals : @& Array (Option (QUnit' × Option String)) := #[]) : Option Decoded := Id.run do
   let len := t.utf8ByteSize
   if len == 0 || len > n.read.maximumLength then return none
   if n.decimal.val ≥ 128 || n.group.isSome || n.position == .before || n.negative == .parentheses ||
@@ -2633,7 +2633,7 @@ def Name.make? (n : String) : Option Name := if h : validName n = true then some
 def Dimension.ofName (n : Name) : Dimension := Dimension.base n.1 n.2
 
 theorem Dimension.ofName_wellNamed (n : Name) : (Dimension.ofName n).wellNamed = true := by
-  simp [Dimension.ofName, Dimension.wellNamed, Dimension.base, Dimension.ofCanon, n.2]
+  simp [Dimension.ofName, Dimension.wellNamed, Dimension.base, Dimension.entries_ofCanon, n.2]
 
 /-- **A dimension from exponents**, refusing invalid names: the caller proves every name valid. -/
 def Dimension.ofValidEntries (es : List (String × Int)) (_h : es.all (fun e => validName e.1) = true) : Dimension :=

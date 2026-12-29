@@ -143,34 +143,43 @@ theorem dimension_eq (q : Quantity k κ) : q.unit.dimension = k :=
   | .mkBig .. => Decimal.i32Zero
 
 /-- Push ASCII decimal digits of a `UInt64` into an exclusive `ByteArray`. -/
-@[inline] private def pushUInt64AsciiQ (buf : ByteArray) (n : UInt64) : ByteArray :=
+@[inline] private def digits2HiQ : ByteArray := Id.run do
+  let mut a := ByteArray.emptyWithCapacity 100
+  for i in [:100] do a := a.push ((i / 10 + 48).toUInt8)
+  return a
+
+private def digits2LoQ : ByteArray := Id.run do
+  let mut a := ByteArray.emptyWithCapacity 100
+  for i in [:100] do a := a.push ((i % 10 + 48).toUInt8)
+  return a
+
+@[inline] private def push2DigitsQ (buf : ByteArray) (r : UInt64) : ByteArray :=
+  let idx := r.toNat
+  let buf := buf.push (digits2HiQ.get! idx)
+  buf.push (digits2LoQ.get! idx)
+
+private def pushUInt64AsciiQ (buf : ByteArray) (n : UInt64) : ByteArray :=
   if n < 10 then
     buf.push (n.toUInt8 + 48)
   else if n < 100 then
-    let buf := buf.push ((n / 10).toUInt8 + 48)
-    buf.push ((n % 10).toUInt8 + 48)
+    push2DigitsQ buf n
   else if n < 1000 then
     let buf := buf.push ((n / 100).toUInt8 + 48)
-    let r := n % 100
-    let buf := buf.push ((r / 10).toUInt8 + 48)
-    buf.push ((r % 10).toUInt8 + 48)
+    push2DigitsQ buf (n % 100)
   else if n < 10000 then
-    let buf := buf.push ((n / 1000).toUInt8 + 48)
-    let r1 := n % 1000
-    let buf := buf.push ((r1 / 100).toUInt8 + 48)
-    let r2 := r1 % 100
-    let buf := buf.push ((r2 / 10).toUInt8 + 48)
-    buf.push ((r2 % 10).toUInt8 + 48)
+    let buf := push2DigitsQ buf (n / 100)
+    push2DigitsQ buf (n % 100)
   else
     let rec go (b : ByteArray) (v : UInt64) (fuel : Nat) : ByteArray :=
       match fuel with
       | 0 => b
       | fuel + 1 =>
         if v < 10 then b.push (v.toUInt8 + 48)
+        else if v < 100 then push2DigitsQ b v
         else
-          let b := go b (v / 10) fuel
-          b.push ((v % 10).toUInt8 + 48)
-    go buf n 20
+          let b := go b (v / 100) fuel
+          push2DigitsQ b (v % 100)
+    go buf n 10
 
 private def pushStrBytesRecQ (buf : ByteArray) (s : @& String) (i : Nat) : ByteArray :=
   if h : i < s.utf8ByteSize then
@@ -194,9 +203,7 @@ private def i32Neg2Q : Int32 := -2
 with 1 match; returns `""` on miss). -/
 private def push3DigitsQ (buf : ByteArray) (n : UInt64) : ByteArray :=
   let buf := buf.push ((n / 100).toUInt8 + 48)
-  let r := n % 100
-  let buf := buf.push ((r / 10).toUInt8 + 48)
-  buf.push ((r % 10).toUInt8 + 48)
+  push2DigitsQ buf (n % 100)
 
 private def pushUInt64GroupedQ (buf : ByteArray) (n : UInt64) (grpByte : UInt8) : ByteArray :=
   if n < 1000 then pushUInt64AsciiQ buf n
@@ -292,8 +299,7 @@ private def formatSmallBaseCore (neg : Bool) (am : UInt64) (effE : Int32)
     let buf := if grpByte == 0 then pushUInt64AsciiQ buf whole else pushUInt64GroupedQ buf whole grpByte
     let f := am % 100
     let buf := buf.push decByte
-    let buf := buf.push ((f / 10).toUInt8 + 48)
-    let buf := buf.push ((f % 10).toUInt8 + 48)
+    let buf := push2DigitsQ buf f
     let numLen := buf.size
     if numLen + 1 + symLen ≤ maxLen then
       let buf := buf.push 32

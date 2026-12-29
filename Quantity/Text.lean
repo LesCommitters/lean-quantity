@@ -22,7 +22,7 @@ theorem Dimension.exp_pow (n : String) (e : Int) (x : String) :
     (Dimension.pow n e).exp x = if n = x then e else 0 := by
   unfold Dimension.pow; split
   · subst_vars; simp [Dimension.exp_one]
-  · simp [Dimension.exp, Dimension.ofCanon, expOf]
+  · simp [Dimension.exp, Dimension.entries_ofCanon, expOf]
 
 /-- One pass of a bottom-up merge: neighbours multiplied. -/
 def pairUp : List Dimension → List Dimension

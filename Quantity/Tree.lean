@@ -60,7 +60,9 @@ theorem expOf_filter (keep : String → Bool) : ∀ (l : List (String × Int)) (
       simp_all [List.filter, expOf, expOf_filter keep l x]
 
 theorem Dimension.exp_restrict (keep : String → Bool) (a : Dimension) (x : String) :
-    (a.restrict keep).exp x = if keep x then a.exp x else 0 := expOf_filter keep _ x
+    (a.restrict keep).exp x = if keep x then a.exp x else 0 := by
+  simp only [Dimension.restrict, Dimension.exp, Dimension.entries_ofCanon]
+  exact expOf_filter keep _ x
 
 /-- Drop the names in `S` (going up the tree past those children). -/
 def Dimension.drop (S : List String) (a : Dimension) : Dimension := a.restrict (fun n => !S.contains n)
@@ -118,7 +120,8 @@ theorem childKind_flows (t : Tree) (parent : Dimension) (c : String) (hv : valid
   simp only [Dimension.exp_mul, Dimension.exp_drop, List.contains_cons, List.contains_nil, Bool.or_false]
   by_cases h : x = c
   · subst h; simp [Dimension.exp]
-  · have : (Dimension.base c hv).exp x = 0 := by simp [Dimension.exp, Dimension.base, Dimension.ofCanon, expOf, Ne.symm h]
+  · have : (Dimension.base c hv).exp x = 0 := by
+      simp [Dimension.exp, Dimension.base, Dimension.entries_ofCanon, expOf, Ne.symm h]
     simp [beq_iff_eq, h, this]
 
 end Quantity
