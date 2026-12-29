@@ -1,6 +1,6 @@
 # Quantity
 
-[![CI](https://github.com/LesCommitters/quantity/actions/workflows/ci.yml/badge.svg)](https://github.com/LesCommitters/quantity/actions/workflows/ci.yml)
+[![CI](https://github.com/LesCommitters/lean-quantity/actions/workflows/ci.yml/badge.svg)](https://github.com/LesCommitters/lean-quantity/actions/workflows/ci.yml)
 
 Physical, economic and other dimensioned quantities in Lean 4, with exact arithmetic and proofs. It needs only Lean core
 (v4.35.0) and has no Mathlib dependency. The [quantity-spec](https://github.com/LesCommitters/quantity-spec) conformance
@@ -83,8 +83,8 @@ theorem allocate_sum {x quantum : Quantity k κ} {ratios : List Nat} {ps} (h : a
 ```toml
 [[require]]
 name = "quantity"
-git = "https://github.com/LesCommitters/quantity"
-rev = "v0.2.0"
+git = "https://github.com/LesCommitters/lean-quantity"
+rev = "v0.2.1"
 ```
 
 ```lean
