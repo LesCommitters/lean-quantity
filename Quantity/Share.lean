@@ -322,8 +322,153 @@ private theorem addFirstK_getElem : ∀ (k : Nat) (xs : List Nat) (i : Nat) (hi 
     rw [addFirstK_getElem k xs i (by simpa using hi)]
     by_cases h : i < k <;> simp [h, Nat.succ_lt_succ_iff]
 
+def addAt : Nat → List Nat → List Nat
+  | _, [] => []
+  | 0, x :: xs => (x + 1) :: xs
+  | k + 1, x :: xs => x :: addAt k xs
+
+private theorem addAt_length : ∀ (k : Nat) (xs : List Nat), (addAt k xs).length = xs.length
+  | 0, [] => rfl
+  | _ + 1, [] => rfl
+  | 0, _ :: _ => rfl
+  | k + 1, _ :: xs => by simp [addAt, addAt_length k xs]
+
+private theorem addAt_getElem : ∀ (k : Nat) (xs : List Nat) (i : Nat) (hi : i < xs.length),
+    (addAt k xs)[i]'(by rw [addAt_length]; exact hi) = xs[i] + if i = k then 1 else 0
+  | _, [], _, hi => nomatch hi
+  | 0, _ :: _, 0, _ => by simp [addAt]
+  | 0, _ :: _, i + 1, _ => by simp [addAt]
+  | k + 1, _ :: _, 0, _ => by simp [addAt]
+  | k + 1, _ :: xs, i + 1, hi => by
+    simp only [addAt, List.getElem_cons_succ]
+    rw [addAt_getElem k xs i (by simpa using hi)]
+    by_cases h : i = k <;> simp [h]
+
+def addExcept : Nat → List Nat → List Nat
+  | _, [] => []
+  | 0, x :: xs => x :: xs.map (· + 1)
+  | k + 1, x :: xs => (x + 1) :: addExcept k xs
+
+private theorem addExcept_length : ∀ (k : Nat) (xs : List Nat), (addExcept k xs).length = xs.length
+  | 0, [] => rfl
+  | _ + 1, [] => rfl
+  | 0, _ :: _ => by simp [addExcept]
+  | k + 1, _ :: xs => by simp [addExcept, addExcept_length k xs]
+
+private theorem addExcept_getElem : ∀ (k : Nat) (xs : List Nat) (i : Nat) (hi : i < xs.length),
+    (addExcept k xs)[i]'(by rw [addExcept_length]; exact hi) = xs[i] + if i ≠ k then 1 else 0
+  | _, [], _, hi => nomatch hi
+  | 0, _ :: _, 0, _ => by simp [addExcept]
+  | 0, _ :: _, i + 1, _ => by simp [addExcept]
+  | k + 1, _ :: _, 0, _ => by simp [addExcept]
+  | k + 1, _ :: xs, i + 1, hi => by
+    simp only [addExcept, List.getElem_cons_succ]
+    rw [addExcept_getElem k xs i (by simpa using hi)]
+    by_cases h : i = k <;> simp [h]
+
+def maxRemIdx (size total : Nat) : List Nat → Nat → Nat → Nat → Nat
+  | [], _, bestIdx, _ => bestIdx
+  | w :: ws, idx, bestIdx, bestRem =>
+    let r := size * w % total
+    if r > bestRem then maxRemIdx size total ws (idx + 1) idx r
+    else maxRemIdx size total ws (idx + 1) bestIdx bestRem
+
+def minRemIdx (size total : Nat) : List Nat → Nat → Nat → Nat → Nat
+  | [], _, worstIdx, _ => worstIdx
+  | w :: ws, idx, worstIdx, worstRem =>
+    let r := size * w % total
+    if r ≤ worstRem then minRemIdx size total ws (idx + 1) idx r
+    else minRemIdx size total ws (idx + 1) worstIdx worstRem
+
+private theorem maxRemIdx_spec (size total : Nat) (ws0 : List Nat) :
+    ∀ (ws : List Nat) (idx bestIdx bestRem : Nat),
+      (∀ k, k < ws.length → ws[k]! = ws0.getD (idx + k) 0) →
+      bestIdx < idx →
+      bestRem = size * ws0.getD bestIdx 0 % total →
+      (∀ j, j < idx → size * ws0.getD j 0 % total < bestRem ∨
+        (size * ws0.getD j 0 % total = bestRem ∧ bestIdx ≤ j)) →
+      let b := maxRemIdx size total ws idx bestIdx bestRem
+      b < idx + ws.length ∧
+      (∀ j, j < idx + ws.length →
+        size * ws0.getD j 0 % total < size * ws0.getD b 0 % total ∨
+        (size * ws0.getD j 0 % total = size * ws0.getD b 0 % total ∧ b ≤ j))
+  | [], idx, bestIdx, bestRem, _, hbi, hbr, hall => by
+    simp only [maxRemIdx, List.length_nil, Nat.add_zero]
+    exact ⟨hbi, by rw [← hbr]; exact hall⟩
+  | w :: ws, idx, bestIdx, bestRem, hmatch, hbi, hbr, hall => by
+    have hw : w = ws0.getD idx 0 := by
+      have := hmatch 0 (by simp); simpa using this
+    have hmatch' : ∀ k, k < ws.length → ws[k]! = ws0.getD (idx + 1 + k) 0 := fun k hk => by
+      have := hmatch (k + 1) (by simp; omega)
+      simpa [Nat.add_assoc, Nat.add_comm 1 k] using this
+    simp only [maxRemIdx, List.length_cons]
+    split
+    · rename_i hgt
+      have hrec := maxRemIdx_spec size total ws0 ws (idx + 1) idx (size * w % total)
+        hmatch' (by omega) (by rw [hw]) (fun j hj => by
+          by_cases hji : j = idx
+          · subst hji; right; exact ⟨by rw [hw], Nat.le_refl _⟩
+          · have hlt : j < idx := by omega
+            have := hall j hlt
+            left; omega)
+      exact ⟨by omega, fun j hj => hrec.2 j (by omega)⟩
+    · rename_i hle
+      have hrec := maxRemIdx_spec size total ws0 ws (idx + 1) bestIdx bestRem
+        hmatch' (by omega) hbr (fun j hj => by
+          by_cases hji : j = idx
+          · subst hji; rw [← hw]
+            by_cases heq : size * w % total = bestRem
+            · right; exact ⟨heq, by omega⟩
+            · left; omega
+          · exact hall j (by omega))
+      exact ⟨by omega, fun j hj => hrec.2 j (by omega)⟩
+
+private theorem minRemIdx_spec (size total : Nat) (ws0 : List Nat) :
+    ∀ (ws : List Nat) (idx worstIdx worstRem : Nat),
+      (∀ k, k < ws.length → ws[k]! = ws0.getD (idx + k) 0) →
+      worstIdx < idx →
+      worstRem = size * ws0.getD worstIdx 0 % total →
+      (∀ j, j < idx → worstRem < size * ws0.getD j 0 % total ∨
+        (worstRem = size * ws0.getD j 0 % total ∧ j ≤ worstIdx)) →
+      let b := minRemIdx size total ws idx worstIdx worstRem
+      b < idx + ws.length ∧
+      (∀ j, j < idx + ws.length →
+        size * ws0.getD b 0 % total < size * ws0.getD j 0 % total ∨
+        (size * ws0.getD b 0 % total = size * ws0.getD j 0 % total ∧ j ≤ b))
+  | [], idx, worstIdx, worstRem, _, hwi, hwr, hall => by
+    simp only [minRemIdx, List.length_nil, Nat.add_zero]
+    exact ⟨hwi, by rw [← hwr]; exact hall⟩
+  | w :: ws, idx, worstIdx, worstRem, hmatch, hwi, hwr, hall => by
+    have hw : w = ws0.getD idx 0 := by
+      have := hmatch 0 (by simp); simpa using this
+    have hmatch' : ∀ k, k < ws.length → ws[k]! = ws0.getD (idx + 1 + k) 0 := fun k hk => by
+      have := hmatch (k + 1) (by simp; omega)
+      simpa [Nat.add_assoc, Nat.add_comm 1 k] using this
+    simp only [minRemIdx, List.length_cons]
+    split
+    · rename_i hle
+      have hrec := minRemIdx_spec size total ws0 ws (idx + 1) idx (size * w % total)
+        hmatch' (by omega) (by rw [hw]) (fun j hj => by
+          by_cases hji : j = idx
+          · subst hji; right; exact ⟨by rw [hw], Nat.le_refl _⟩
+          · have hlt : j < idx := by omega
+            have := hall j hlt
+            rcases this with h1 | ⟨h1, _⟩
+            · left; omega
+            · by_cases heq : size * w % total = worstRem
+              · right; exact ⟨by omega, by omega⟩
+              · left; omega)
+      exact ⟨by omega, fun j hj => hrec.2 j (by omega)⟩
+    · rename_i hgt
+      have hrec := minRemIdx_spec size total ws0 ws (idx + 1) worstIdx worstRem
+        hmatch' (by omega) hwr (fun j hj => by
+          by_cases hji : j = idx
+          · subst hji; rw [← hw]; left; omega
+          · exact hall j (by omega))
+      exact ⟨by omega, fun j hj => hrec.2 j (by omega)⟩
+
 /-- **Shares of `size` by weights**, as `largestRemainderSpec` (`largestRemainder_eq_spec`): single-pass fast paths
-when `left = 0` or all weights are equal (e.g. `split`), and `O(n log n)` array-backed mergeSort in general. -/
+when `left = 0`, all weights are equal (e.g. `split`), `left = 1`, or `left = n - 1`, and `O(n log n)` mergeSort in general. -/
 def largestRemainder (size : Nat) (ws : List Nat) : List Nat :=
   match ws with
   | [] => []
@@ -335,6 +480,12 @@ def largestRemainder (size : Nat) (ws : List Nat) : List Nat :=
       floors
     else if allEqNat w0 rest then
       addFirstK left floors
+    else if left == 1 then
+      let best := maxRemIdx size total rest 1 0 (size * w0 % total)
+      addAt best floors
+    else if left == rest.length then
+      let worst := minRemIdx size total rest 1 0 (size * w0 % total)
+      addExcept worst floors
     else
       let n := (w0 :: rest).length
       let weights := (w0 :: rest).toArray
@@ -415,12 +566,127 @@ theorem largestRemainder_eq_spec (size : Nat) (ws : List Nat) :
               i < size - ((w0 :: rest).map fun w => size * w / (w0 :: rest).sum).sum := by
             rw [List.take_range, List.mem_range]; omega
           simp only [hmem]
-      · simp only [toArray_getD_nat]
-        apply List.map_congr_left
-        intro i hi
-        rw [List.mem_range] at hi
-        rw [marks_getD _ _ _ (by simpa using hi)]
-        simp [Array.getD]
+      · split
+        · rename_i _ _ hl1
+          have hl1' : size - ((w0 :: rest).map fun w => size * w / (w0 :: rest).sum).sum = 1 := beq_iff_eq.mp hl1
+          simp only [hl1']
+          let le : Nat → Nat → Bool := fun i j =>
+            decide (size * (w0 :: rest).getD j 0 % (w0 :: rest).sum < size * (w0 :: rest).getD i 0 % (w0 :: rest).sum) ||
+            ((size * (w0 :: rest).getD j 0 % (w0 :: rest).sum == size * (w0 :: rest).getD i 0 % (w0 :: rest).sum) && decide (i ≤ j))
+          let order := (List.range (w0 :: rest).length).mergeSort le
+          have hperm : order.Perm (List.range (w0 :: rest).length) := List.mergeSort_perm _ _
+          have hpair : order.Pairwise (fun a b => le a b = true) := List.pairwise_mergeSort
+            (by intro a b c hab hbc; simp only [le, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hab hbc ⊢; omega)
+            (by intro a b; simp only [le, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]; omega) _
+          have hlen : order.length = (w0 :: rest).length := by rw [hperm.length_eq, List.length_range]
+          have hmatch : ∀ k, k < rest.length → rest[k]! = (w0 :: rest).getD (1 + k) 0 := fun k hk => by
+            rw [List.getD_eq_getElem?_getD, show 1 + k = k + 1 by omega, List.getElem?_cons_succ,
+              List.getElem?_eq_getElem hk, Option.getD_some, List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
+          have hmax := maxRemIdx_spec size (w0 :: rest).sum (w0 :: rest) rest 1 0 (size * w0 % (w0 :: rest).sum)
+            hmatch (by decide) (by simp) (fun j hj => by
+              have : j = 0 := by omega
+              subst this; right; exact ⟨by simp, Nat.le_refl _⟩)
+          let best := maxRemIdx size (w0 :: rest).sum rest 1 0 (size * w0 % (w0 :: rest).sum)
+          have hhead : order.take 1 = [best] := by
+            cases hord : order with
+            | nil => simp [hord] at hlen
+            | cons hd tl =>
+              simp only [List.take_succ_cons, List.take_zero]
+              have hhd_mem : hd < (w0 :: rest).length := List.mem_range.1 (hperm.mem_iff.1 (by rw [hord]; simp))
+              have hbest_mem : best ∈ hd :: tl := by
+                rw [← hord, hperm.mem_iff, List.mem_range]; simp only [List.length_cons]; omega
+              rcases List.mem_cons.mp hbest_mem with rfl | hbtl
+              · rfl
+              · rw [hord] at hpair
+                have hle_hb : le hd best = true := (List.pairwise_cons.mp hpair).1 best hbtl
+                have hmax_hd := hmax.2 hd (by simp only [List.length_cons] at hhd_mem ⊢; omega)
+                simp only [le, best, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hle_hb
+                have : hd = best := by dsimp only [best]; omega
+                rw [this]
+          apply List.ext_getElem
+          · simp [addAt_length]
+          · intro i h1 h2
+            have hi : i < (w0 :: rest).length := by simpa using h2
+            rw [addAt_getElem _ _ i (by simpa using hi)]
+            simp only [List.getElem_map, List.getElem_range, List.getD_eq_getElem?_getD,
+              List.getElem?_eq_getElem hi, Option.getD_some]
+            change (size * (w0 :: rest)[i] / (w0 :: rest).sum + if i = best then 1 else 0) =
+              size * (w0 :: rest)[i] / (w0 :: rest).sum + if i ∈ order.take 1 then 1 else 0
+            rw [hhead]; simp
+        · split
+          · rename_i _ _ _ hln
+            have hln' : size - ((w0 :: rest).map fun w => size * w / (w0 :: rest).sum).sum = rest.length := beq_iff_eq.mp hln
+            simp only [hln']
+            let le : Nat → Nat → Bool := fun i j =>
+              decide (size * (w0 :: rest).getD j 0 % (w0 :: rest).sum < size * (w0 :: rest).getD i 0 % (w0 :: rest).sum) ||
+              ((size * (w0 :: rest).getD j 0 % (w0 :: rest).sum == size * (w0 :: rest).getD i 0 % (w0 :: rest).sum) && decide (i ≤ j))
+            let order := (List.range (w0 :: rest).length).mergeSort le
+            have hperm : order.Perm (List.range (w0 :: rest).length) := List.mergeSort_perm _ _
+            have hnd : order.Nodup := hperm.nodup_iff.2 List.nodup_range
+            have hpair : order.Pairwise (fun a b => le a b = true) := List.pairwise_mergeSort
+              (by intro a b c hab hbc; simp only [le, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hab hbc ⊢; omega)
+              (by intro a b; simp only [le, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]; omega) _
+            have hlen : order.length = rest.length + 1 := by rw [hperm.length_eq, List.length_range]; rfl
+            have hmatch : ∀ k, k < rest.length → rest[k]! = (w0 :: rest).getD (1 + k) 0 := fun k hk => by
+              rw [List.getD_eq_getElem?_getD, show 1 + k = k + 1 by omega, List.getElem?_cons_succ,
+                List.getElem?_eq_getElem hk, Option.getD_some, List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
+            have hmin := minRemIdx_spec size (w0 :: rest).sum (w0 :: rest) rest 1 0 (size * w0 % (w0 :: rest).sum)
+              hmatch (by decide) (by simp) (fun j hj => by
+                have : j = 0 := by omega
+                subst this; right; exact ⟨by simp, Nat.le_refl _⟩)
+            let worst := minRemIdx size (w0 :: rest).sum rest 1 0 (size * w0 % (w0 :: rest).sum)
+            have hlast_eq : order[rest.length]'(by omega) = worst := by
+              let last := order[rest.length]'(by omega)
+              have hlast_mem : last < (w0 :: rest).length := List.mem_range.1 (hperm.mem_iff.1 (List.getElem_mem _))
+              have hworst_mem : worst ∈ order := by rw [hperm.mem_iff, List.mem_range]; simp only [List.length_cons]; omega
+              obtain ⟨idx, hidx_lt, hidx_eq⟩ := List.getElem_of_mem hworst_mem
+              by_cases heq_idx : idx = rest.length
+              · subst heq_idx; exact hidx_eq
+              · have hlt_idx : idx < rest.length := by omega
+                have hle_wl : le worst last = true := by
+                  rw [← hidx_eq]
+                  exact List.pairwise_iff_getElem.mp hpair idx rest.length hidx_lt (by omega) hlt_idx
+                have hmin_last := hmin.2 last (by simp only [List.length_cons] at hlast_mem ⊢; omega)
+                simp only [le, worst, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hle_wl
+                have : last = worst := by dsimp only [worst]; omega
+                exact this
+            have hmem_take : ∀ i, i < (w0 :: rest).length → (i ∈ order.take rest.length ↔ i ≠ worst) := fun i hi => by
+              have hsplit : order = order.take rest.length ++ [worst] := by
+                have h1 := List.take_append_drop rest.length order
+                have hdrop : order.drop rest.length = [worst] := by
+                  rw [List.drop_eq_getElem_cons (by omega), hlast_eq]
+                  have : order.drop (rest.length + 1) = [] := List.drop_eq_nil_of_le (by omega)
+                  rw [this]
+                rw [hdrop] at h1; exact h1.symm
+              have hnd_s : (order.take rest.length ++ [worst]).Nodup := hsplit ▸ hnd
+              have hnot_in : worst ∉ order.take rest.length := by
+                intro hm
+                have hpw := List.nodup_append.mp hnd_s
+                exact hpw.2.2 worst hm worst (List.mem_singleton.mpr rfl) rfl
+              constructor
+              · intro hm heq; subst heq; exact hnot_in hm
+              · intro hne
+                have hi_ord : i ∈ order := by rw [hperm.mem_iff, List.mem_range]; exact hi
+                rw [hsplit, List.mem_append, List.mem_singleton] at hi_ord
+                rcases hi_ord with h | h
+                · exact h
+                · exact absurd h hne
+            apply List.ext_getElem
+            · simp [addExcept_length]
+            · intro i h1 h2
+              have hi : i < (w0 :: rest).length := by simpa using h2
+              rw [addExcept_getElem _ _ i (by simpa using hi)]
+              simp only [List.getElem_map, List.getElem_range, List.getD_eq_getElem?_getD,
+                List.getElem?_eq_getElem hi, Option.getD_some]
+              change (size * (w0 :: rest)[i] / (w0 :: rest).sum + if i ≠ worst then 1 else 0) =
+                size * (w0 :: rest)[i] / (w0 :: rest).sum + if i ∈ order.take rest.length then 1 else 0
+              simp only [hmem_take i hi]
+          · simp only [toArray_getD_nat]
+            apply List.map_congr_left
+            intro i hi
+            rw [List.mem_range] at hi
+            rw [marks_getD _ _ _ (by simpa using hi)]
+            simp [Array.getD]
 
 theorem sum_map_add (l : List Nat) (f g : Nat → Nat) : (l.map fun i => f i + g i).sum = (l.map f).sum + (l.map g).sum := by
   induction l with

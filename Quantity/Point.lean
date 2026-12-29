@@ -1,6 +1,7 @@
 module
 
 public import Quantity.Share
+import all Init.Util
 
 @[expose] public section
 /-!
@@ -79,12 +80,25 @@ theorem lowest_le (p : Point k) {l : Quantity k} (h : p.scale.lowest = some l) :
 /-- The amount of a point on its scale: `nonTerminating` when the offset has no decimal amount in the scale's unit. -/
 def amount (p : Point k) : Outcome Decimal := (p.offset.convert p.scale.unit).map (·.amount)
 
+/-- O(1) pointer-fast same-origin check for `Point.difference`. -/
+def sameOriginFast (s1 s2 : @& Scale k) : Bool :=
+  withPtrEq s1 s2 (fun _ => decide (s1.origin.equiv s2.origin)) (by
+    intro h; subst h; simp [Quantity.equiv])
+
 /-- **The difference of two points**: a quantity, whatever their scales. -/
-def difference (p q : Point k) : Quantity k := (p.offset - q.offset) + (p.scale.origin - q.scale.origin)
+def difference (p q : Point k) : Quantity k :=
+  if sameOriginFast p.scale q.scale then p.offset - q.offset
+  else (p.offset - q.offset) + (p.scale.origin - q.scale.origin)
 
 @[simp] theorem value_difference (p q : Point k) :
     (difference p q).value = p.absolute.value - q.absolute.value := by
-  simp [difference]; grind
+  unfold difference; split
+  · rename_i hs
+    have hdec : decide (p.scale.origin.equiv q.scale.origin) = true := hs
+    have heq : p.scale.origin.equiv q.scale.origin := of_decide_eq_true hdec
+    rw [Quantity.equiv] at heq
+    simp [heq]; grind
+  · simp; grind
 
 /-- **A point moved by a quantity**: `outOfDomain` below the scale's lowest, where it has one. -/
 def translate (p : Point k) (by' : Quantity k) : Outcome (Point k) := ofOffset? p.scale (p.offset + by')

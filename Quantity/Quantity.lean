@@ -3240,6 +3240,253 @@ def equalsWithinRelative (x y : Quantity k κ) (rate : Decimal) (relation : Rela
     | .essentially => if a ≤ b then a else b
   .ok (decide (Rat.abs (x.value - y.value) ≤ rate.val * ref))
 
+/-- Tail-recursive fallback loop for `sumArrayIn` when unit/exponent changes or `Int64` overflows. -/
+private def sumArraySlowLoop (xs : @& Array (Quantity k κ)) (i : Nat) (acc : Quantity k κ) : Quantity k κ :=
+  if h : i < xs.size then
+    sumArraySlowLoop xs (i + 1) (acc + xs[i])
+  else
+    acc
+termination_by xs.size - i
+
+private theorem sumArraySlowLoop_value (xs : Array (Quantity k κ)) (i : Nat) (acc : Quantity k κ) :
+    (sumArraySlowLoop xs i acc).value = acc.value + ((xs.toList.drop i).map value).sum := by
+  unfold sumArraySlowLoop; split
+  · rename_i hi
+    have hdrop : xs.toList.drop i = xs[i] :: xs.toList.drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons (by simpa using hi)]; simp
+    rw [sumArraySlowLoop_value xs (i + 1) (acc + xs[i]), value_add, hdrop]
+    simp only [List.map_cons, List.sum_cons]; grind
+  · rename_i hge
+    have hdrop : xs.toList.drop i = [] := List.drop_eq_nil_of_le (by simpa using Nat.le_of_not_lt hge)
+    rw [hdrop]; simp [Rat.add_zero]
+termination_by xs.size - i
+
+/-- Fast unboxed `Int64` tail-recursive sum loop for arrays of homogeneous `.mkSmall` quantities (zero intermediate heap allocs,
+handling normalized trailing-zero exponent shifts `eq ≠ e0` in-register). -/
+@[no_expose] private def sumArrayInLoop (u : QUnit k) (xs : @& Array (Quantity k κ)) (i : Nat)
+    (e0 : Int32) (acc : Int64) : Quantity k κ :=
+  if h : i < xs.size then
+    match xs[i] with
+    | .mkSmall uq mq eq _ _ _ _ =>
+      if uq.pow10 == u.1.pow10 && u.1.pow10 != notPow10 then
+        if eq == e0 then
+          let s := acc + mq
+          if smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+            sumArrayInLoop u xs (i + 1) e0 s
+          else
+            let cur : Quantity k κ := (make (Decimal.make (acc.toInt + mq.toInt) e0.toInt) u).adopt
+            sumArraySlowLoop xs (i + 1) cur
+        else if i32MinE ≤ e0 ∧ e0 ≤ i32MaxE ∧ i32MinE ≤ eq ∧ eq ≤ i32MaxE then
+          let diff := eq - e0
+          if Decimal.i32Zero < diff ∧ diff ≤ i32Pos9 ∧ divMinM64 ≤ mq ∧ mq ≤ divMaxM64 then
+            let p : Int64 := (pow10U64Q diff.toInt.toNat).toInt64
+            let s := acc + mq * p
+            if smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+              sumArrayInLoop u xs (i + 1) e0 s
+            else
+              let cur : Quantity k κ := (makeSmallFast acc e0 u).adopt + xs[i]
+              sumArraySlowLoop xs (i + 1) cur
+          else if diff < Decimal.i32Zero ∧ -diff ≤ i32Pos9 ∧ divMinM64 ≤ acc ∧ acc ≤ divMaxM64 then
+            let p : Int64 := (pow10U64Q (-diff).toInt.toNat).toInt64
+            let s := acc * p + mq
+            if smallNegMLim64 ≤ s ∧ s ≤ smallMLim64 then
+              sumArrayInLoop u xs (i + 1) eq s
+            else
+              let cur : Quantity k κ := (makeSmallFast acc e0 u).adopt + xs[i]
+              sumArraySlowLoop xs (i + 1) cur
+          else
+            let cur : Quantity k κ := (makeSmallFast acc e0 u).adopt + xs[i]
+            sumArraySlowLoop xs (i + 1) cur
+        else
+          let cur : Quantity k κ := (makeSmallFast acc e0 u).adopt + xs[i]
+          sumArraySlowLoop xs (i + 1) cur
+      else
+        let cur : Quantity k κ := (makeSmallFast acc e0 u).adopt + xs[i]
+        sumArraySlowLoop xs (i + 1) cur
+    | .mkBig .. =>
+      let cur : Quantity k κ := (makeSmallFast acc e0 u).adopt + xs[i]
+      sumArraySlowLoop xs (i + 1) cur
+  else
+    (makeSmallFast acc e0 u).adopt
+termination_by xs.size - i
+
+private theorem sumArrayInLoop_value (u : QUnit k) (xs : Array (Quantity k κ)) (i : Nat)
+    (e0 : Int32) (acc : Int64) (hacc : -4000000000000000000 ≤ acc.toInt ∧ acc.toInt ≤ 4000000000000000000) :
+    (sumArrayInLoop u xs i e0 acc).value =
+      (acc.toInt : Rat) * (10 : Rat) ^ e0.toInt * u.1.factor + ((xs.toList.drop i).map value).sum := by
+  unfold sumArrayInLoop
+  split
+  · rename_i hi
+    have hdrop : xs.toList.drop i = xs[i] :: xs.toList.drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons (by simpa using hi)]; simp
+    match hxi : xs[i] with
+    | .mkSmall uq mq eq hdx h1 hz1 hnt1 =>
+      dsimp only
+      split
+      · rename_i hcond
+        simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hcond
+        obtain ⟨hpEq, hpNe⟩ := hcond
+        have huf : uq.factor = u.1.factor := by
+          have ⟨h1f, _, _⟩ := uq.pow10_spec (by rw [hpEq]; exact hpNe)
+          have ⟨h2f, _, _⟩ := u.1.pow10_spec hpNe
+          rw [h1f, h2f, hpEq]
+        have hmq_b : -4000000000000000000 ≤ mq.toInt ∧ mq.toInt ≤ 4000000000000000000 := ⟨h1.1, h1.2.1⟩
+        split
+        · rename_i heqEq
+          have heqEq' : eq = e0 := beq_iff_eq.mp heqEq
+          have hsum_eq : (acc + mq).toInt = acc.toInt + mq.toInt := by
+            rw [Int64.toInt_add]; exact bmod64_eq (by omega) (by omega)
+          split
+          · rename_i hfit
+            have hfit' : -4000000000000000000 ≤ (acc + mq).toInt ∧ (acc + mq).toInt ≤ 4000000000000000000 :=
+              ⟨Int64.le_iff_toInt_le.mp hfit.1, Int64.le_iff_toInt_le.mp hfit.2⟩
+            rw [sumArrayInLoop_value u xs (i + 1) e0 (acc + mq) hfit', hsum_eq, hdrop]
+            simp only [List.map_cons, List.sum_cons, hxi, value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, huf, heqEq']
+            push_cast; grind
+          · rw [sumArraySlowLoop_value, value_adopt, value_make, Decimal.val_make, hdrop]
+            simp only [List.map_cons, List.sum_cons, hxi, value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, huf, heqEq']
+            push_cast; grind
+        · split
+          · rename_i _ heb
+            have he01 : -(500000000 : Int) ≤ e0.toInt := by have := Int32.le_iff_toInt_le.mp heb.1; rw [i32MinE_eq] at this; exact this
+            have he02 : e0.toInt ≤ 500000000 := by have := Int32.le_iff_toInt_le.mp heb.2.1; rw [i32MaxE_eq] at this; exact this
+            have heq1 : -(500000000 : Int) ≤ eq.toInt := by have := Int32.le_iff_toInt_le.mp heb.2.2.1; rw [i32MinE_eq] at this; exact this
+            have heq2 : eq.toInt ≤ 500000000 := by have := Int32.le_iff_toInt_le.mp heb.2.2.2; rw [i32MaxE_eq] at this; exact this
+            have hdiff : (eq - e0).toInt = eq.toInt - e0.toInt := by
+              rw [Int32.toInt_sub]; exact bmod32_eq (by omega) (by omega)
+            split
+            · rename_i hpos
+              have hd1 : 0 < (eq - e0).toInt := by have := Int32.lt_iff_toInt_lt.mp hpos.1; rw [Decimal.i32Zero_eq, Int32.toInt_zero] at this; exact this
+              have hd2 : (eq - e0).toInt ≤ 9 := by have := Int32.le_iff_toInt_le.mp hpos.2.1; rw [i32Pos9_eq] at this; exact this
+              have hmq1 : -(200000000 : Int) ≤ mq.toInt := by have := Int64.le_iff_toInt_le.mp hpos.2.2.1; rw [divMinM64_eq] at this; exact this
+              have hmq2 : mq.toInt ≤ 200000000 := by have := Int64.le_iff_toInt_le.mp hpos.2.2.2; rw [divMaxM64_eq] at this; exact this
+              have hk1 : 1 ≤ (eq - e0).toInt.toNat := by omega
+              have hk2 : (eq - e0).toInt.toNat ≤ 9 := by omega
+              have ⟨hp_eq, hp_b1, _⟩ := pow10U64Q_toInt64 _ hk1 (by omega)
+              have hp_le9_nat : (10 : Nat) ^ (eq - e0).toInt.toNat ≤ 1000000000 :=
+                Nat.le_trans (Nat.pow_le_pow_right (by decide) hk2) (by decide)
+              have hp_le9 : ((pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt ≤ 1000000000 := by
+                rw [hp_eq, show (10 : Int) ^ (eq - e0).toInt.toNat = (((10 : Nat) ^ (eq - e0).toInt.toNat : Nat) : Int) from rfl]
+                exact Int.ofNat_le.mpr hp_le9_nat
+              have hprod_b := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ mq.toInt ∧ mq.toInt ≤ 2000000000 by omega)
+                (show -(2000000000 : Int) ≤ ((pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt ∧
+                  ((pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt ≤ 2000000000 by omega)
+              have hmqp : (mq * (pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt =
+                  mq.toInt * ((pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt := by
+                rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+              have hs_eq : (acc + mq * (pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt =
+                  acc.toInt + mq.toInt * ((pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt := by
+                rw [Int64.toInt_add, hmqp]; exact bmod64_eq (by omega) (by omega)
+              split
+              · rename_i hfit
+                have hfit' : -4000000000000000000 ≤ (acc + mq * (pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt ∧
+                    (acc + mq * (pow10U64Q (eq - e0).toInt.toNat).toInt64).toInt ≤ 4000000000000000000 :=
+                  ⟨Int64.le_iff_toInt_le.mp hfit.1, Int64.le_iff_toInt_le.mp hfit.2⟩
+                rw [sumArrayInLoop_value u xs (i + 1) e0 _ hfit', hs_eq, hp_eq, hdrop]
+                simp only [List.map_cons, List.sum_cons, hxi, value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, huf]
+                have h10k : (10 : Rat) ^ (eq - e0).toInt.toNat = (10 : Rat) ^ (eq.toInt - e0.toInt) := by
+                  rw [← Rat.zpow_natCast, show ((eq - e0).toInt.toNat : Int) = eq.toInt - e0.toInt by omega]
+                have h10add : (10 : Rat) ^ (eq.toInt - e0.toInt) * (10 : Rat) ^ e0.toInt = (10 : Rat) ^ eq.toInt := by
+                  rw [← ten_zpow_add]; congr 1; omega
+                push_cast; rw [h10k]; grind
+              · rw [sumArraySlowLoop_value, value_add, value_adopt, makeSmallFast_value, hdrop]
+                simp only [List.map_cons, List.sum_cons, hxi]; grind
+            · split
+              · rename_i _ hneg
+                have hd1 : (eq - e0).toInt < 0 := by have := Int32.lt_iff_toInt_lt.mp hneg.1; rw [Decimal.i32Zero_eq, Int32.toInt_zero] at this; exact this
+                have hnd_eq : (-(eq - e0)).toInt = e0.toInt - eq.toInt := by
+                  rw [Int32.toInt_neg, hdiff, show -(eq.toInt - e0.toInt) = e0.toInt - eq.toInt by omega]
+                  exact bmod32_eq (by omega) (by omega)
+                have hd2 : (-(eq - e0)).toInt ≤ 9 := by have := Int32.le_iff_toInt_le.mp hneg.2.1; rw [i32Pos9_eq] at this; exact this
+                have hacc1 : -(200000000 : Int) ≤ acc.toInt := by have := Int64.le_iff_toInt_le.mp hneg.2.2.1; rw [divMinM64_eq] at this; exact this
+                have hacc2 : acc.toInt ≤ 200000000 := by have := Int64.le_iff_toInt_le.mp hneg.2.2.2; rw [divMaxM64_eq] at this; exact this
+                have hk1 : 1 ≤ (-(eq - e0)).toInt.toNat := by omega
+                have hk2 : (-(eq - e0)).toInt.toNat ≤ 9 := by omega
+                have ⟨hp_eq, hp_b1, _⟩ := pow10U64Q_toInt64 _ hk1 (by omega)
+                have hp_le9_nat : (10 : Nat) ^ (-(eq - e0)).toInt.toNat ≤ 1000000000 :=
+                  Nat.le_trans (Nat.pow_le_pow_right (by decide) hk2) (by decide)
+                have hp_le9 : ((pow10U64Q (-(eq - e0)).toInt.toNat).toInt64).toInt ≤ 1000000000 := by
+                  rw [hp_eq, show (10 : Int) ^ (-(eq - e0)).toInt.toNat = (((10 : Nat) ^ (-(eq - e0)).toInt.toNat : Nat) : Int) from rfl]
+                  exact Int.ofNat_le.mpr hp_le9_nat
+                have hprod_b := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ acc.toInt ∧ acc.toInt ≤ 2000000000 by omega)
+                  (show -(2000000000 : Int) ≤ ((pow10U64Q (-(eq - e0)).toInt.toNat).toInt64).toInt ∧
+                    ((pow10U64Q (-(eq - e0)).toInt.toNat).toInt64).toInt ≤ 2000000000 by omega)
+                have haccp : (acc * (pow10U64Q (-(eq - e0)).toInt.toNat).toInt64).toInt =
+                    acc.toInt * ((pow10U64Q (-(eq - e0)).toInt.toNat).toInt64).toInt := by
+                  rw [Int64.toInt_mul]; exact bmod64_eq (by omega) (by omega)
+                have hs_eq : (acc * (pow10U64Q (-(eq - e0)).toInt.toNat).toInt64 + mq).toInt =
+                    acc.toInt * ((pow10U64Q (-(eq - e0)).toInt.toNat).toInt64).toInt + mq.toInt := by
+                  rw [Int64.toInt_add, haccp]; exact bmod64_eq (by omega) (by omega)
+                split
+                · rename_i hfit
+                  have hfit' : -4000000000000000000 ≤ (acc * (pow10U64Q (-(eq - e0)).toInt.toNat).toInt64 + mq).toInt ∧
+                      (acc * (pow10U64Q (-(eq - e0)).toInt.toNat).toInt64 + mq).toInt ≤ 4000000000000000000 :=
+                    ⟨Int64.le_iff_toInt_le.mp hfit.1, Int64.le_iff_toInt_le.mp hfit.2⟩
+                  rw [sumArrayInLoop_value u xs (i + 1) eq _ hfit', hs_eq, hp_eq, hdrop]
+                  simp only [List.map_cons, List.sum_cons, hxi, value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, huf]
+                  have h10k : (10 : Rat) ^ (-(eq - e0)).toInt.toNat = (10 : Rat) ^ (e0.toInt - eq.toInt) := by
+                    rw [← Rat.zpow_natCast, show ((-(eq - e0)).toInt.toNat : Int) = e0.toInt - eq.toInt by omega]
+                  have h10add : (10 : Rat) ^ (e0.toInt - eq.toInt) * (10 : Rat) ^ eq.toInt = (10 : Rat) ^ e0.toInt := by
+                    rw [← ten_zpow_add]; congr 1; omega
+                  push_cast; rw [h10k]; grind
+                · rw [sumArraySlowLoop_value, value_add, value_adopt, makeSmallFast_value, hdrop]
+                  simp only [List.map_cons, List.sum_cons, hxi]; grind
+              · rw [sumArraySlowLoop_value, value_add, value_adopt, makeSmallFast_value, hdrop]
+                simp only [List.map_cons, List.sum_cons, hxi]; grind
+          · rw [sumArraySlowLoop_value, value_add, value_adopt, makeSmallFast_value, hdrop]
+            simp only [List.map_cons, List.sum_cons, hxi]; grind
+      · rw [sumArraySlowLoop_value, value_add, value_adopt, makeSmallFast_value, hdrop]
+        simp only [List.map_cons, List.sum_cons, hxi]; grind
+    | .mkBig .. =>
+      dsimp only
+      rw [sumArraySlowLoop_value, value_add, value_adopt, makeSmallFast_value, hdrop]
+      simp only [List.map_cons, List.sum_cons, hxi]; grind
+  · rename_i hge
+    have hdrop : xs.toList.drop i = [] := List.drop_eq_nil_of_le (by simpa using Nat.le_of_not_lt hge)
+    rw [value_adopt, makeSmallFast_value, hdrop]; simp [Rat.add_zero]
+termination_by xs.size - i
+
+/-- **Fast exact sum of an array of quantities in a unit**: accumulates unboxed `Int64` mantissas in a single pass
+for homogeneous `.mkSmall` arrays with zero intermediate allocations, falling back to `Quantity.add` on overflow or unit/scale change. -/
+@[no_expose] def sumArrayIn (u : QUnit k) (xs : @& Array (Quantity k κ)) : Quantity k κ :=
+  if h : 0 < xs.size then
+    match xs[0] with
+    | .mkSmall uq mq eq _ _ _ _ =>
+      if uq.pow10 == u.1.pow10 && u.1.pow10 != notPow10 then
+        sumArrayInLoop u xs 1 eq mq
+      else
+        sumArraySlowLoop xs 0 (make 0 u).adopt
+    | .mkBig .. => sumArraySlowLoop xs 0 (make 0 u).adopt
+  else
+    (make 0 u).adopt
+
+theorem sumArrayIn_value (u : QUnit k) (xs : Array (Quantity k κ)) :
+    (sumArrayIn u xs).value = (xs.toList.map value).sum := by
+  unfold sumArrayIn
+  split
+  · rename_i hpos
+    have hdrop0 : xs.toList = xs[0] :: xs.toList.drop 1 := by
+      have := List.drop_eq_getElem_cons (l := xs.toList) (i := 0) (by simpa using hpos)
+      simpa using this
+    match hx0 : xs[0] with
+    | .mkSmall uq mq eq hdx h1 hz1 hnt1 =>
+      dsimp only; split
+      · rename_i hcond
+        simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hcond
+        have huf : uq.factor = u.1.factor := by
+          have ⟨h1f, _, _⟩ := uq.pow10_spec (by rw [hcond.1]; exact hcond.2)
+          have ⟨h2f, _, _⟩ := u.1.pow10_spec hcond.2
+          rw [h1f, h2f, hcond.1]
+        rw [sumArrayInLoop_value u xs 1 eq mq ⟨h1.1, h1.2.1⟩]
+        conv => rhs; rw [hdrop0]
+        simp only [List.map_cons, List.sum_cons, hx0, value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, huf]
+      · rw [sumArraySlowLoop_value, value_adopt, value_make]; simp [Rat.zero_add]
+    | .mkBig .. =>
+      rw [sumArraySlowLoop_value, value_adopt, value_make]; simp [Rat.zero_add]
+  · rename_i h0
+    have hnil : xs.toList = [] := Array.toList_eq_nil_iff.mpr (Array.eq_empty_of_size_eq_zero (by omega))
+    simp [hnil, value_adopt, value_make]
+
 end Quantity
 
 end Quantity
