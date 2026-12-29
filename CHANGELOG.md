@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+Agrees with every case of quantity-spec 0.11.2 (profile `quantity-lean`: 109,946/109,946 agree; 1 host-skipped unbounded-duration case, D91).
+
+### Performance
+
+- Kernel-proved bit-packed `UInt64` SI `Dimension` (`Dimension.packed` vs `Dimension.general`) with SWAR `mul`/`div`/`inv`.
+- Kernel-proved `Int64` fast paths across `Quantity` arithmetic (`add`, `sub`, `mul`, `divide`, `convert`, `round`, `ratio`, `allocate`) and `Point.convert` (`affineConvertSmall5?`, pointer-fast `sameUnitFast`).
+- Static precomputed `invNatRat` constants and prime-specialized `gcdSmallDen64` in `Quantity.divide`.
+- Compiled codec fast paths: merged 512-slot `shortSymTable`, Fibonacci 4-probe `fastBaseTable`, and inline 1–4 byte symbol packing in `finishFastDecode`.
+
 ## 0.2.0
 
 Still agrees with the whole of quantity-spec 0.11.1 (profile quantity-lean). A kind can no longer be relabelled.
