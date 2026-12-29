@@ -290,19 +290,59 @@ def largestRemainderSpec (size : Nat) (ws : List Nat) : List Nat :=
   let chosen := order.take left
   (List.range n).map fun i => floorShare i + if i ∈ chosen then 1 else 0
 
-/-- **Shares of `size` by weights**, as `largestRemainderSpec` (`largestRemainder_eq_spec`): the weights read
-from an array and the chosen marked in one, not searched in lists, which made it quadratic in their number
-(20000 ratios took seconds). -/
+def allEqNat (w0 : Nat) : List Nat → Bool
+  | [] => true
+  | w :: ws => w == w0 && allEqNat w0 ws
+
+private theorem allEqNat_spec {w0 : Nat} : ∀ {ws : List Nat}, allEqNat w0 ws = true → ∀ w ∈ ws, w = w0
+  | [], _, _, h => nomatch h
+  | w :: ws, h, x, hx => by
+    simp only [allEqNat, Bool.and_eq_true, beq_iff_eq] at h
+    rcases List.mem_cons.mp hx with rfl | hx'
+    · exact h.1
+    · exact allEqNat_spec h.2 x hx'
+
+def addFirstK : Nat → List Nat → List Nat
+  | 0, xs => xs
+  | _ + 1, [] => []
+  | k + 1, x :: xs => (x + 1) :: addFirstK k xs
+
+private theorem addFirstK_length : ∀ (k : Nat) (xs : List Nat), (addFirstK k xs).length = xs.length
+  | 0, _ => rfl
+  | _ + 1, [] => rfl
+  | k + 1, _ :: xs => by simp [addFirstK, addFirstK_length k xs]
+
+private theorem addFirstK_getElem : ∀ (k : Nat) (xs : List Nat) (i : Nat) (hi : i < xs.length),
+    (addFirstK k xs)[i]'(by rw [addFirstK_length]; exact hi) = xs[i] + if i < k then 1 else 0
+  | 0, _, _, _ => by simp [addFirstK]
+  | _ + 1, [], _, hi => nomatch hi
+  | k + 1, x :: xs, 0, _ => by simp [addFirstK]
+  | k + 1, x :: xs, i + 1, hi => by
+    simp only [addFirstK, List.getElem_cons_succ]
+    rw [addFirstK_getElem k xs i (by simpa using hi)]
+    by_cases h : i < k <;> simp [h, Nat.succ_lt_succ_iff]
+
+/-- **Shares of `size` by weights**, as `largestRemainderSpec` (`largestRemainder_eq_spec`): single-pass fast paths
+when `left = 0` or all weights are equal (e.g. `split`), and `O(n log n)` array-backed mergeSort in general. -/
 def largestRemainder (size : Nat) (ws : List Nat) : List Nat :=
-  let total := ws.sum
-  let n := ws.length
-  let weights := ws.toArray
-  let rest (i : Nat) : Nat := size * weights.getD i 0 % total
-  let floorShare (i : Nat) : Nat := size * weights.getD i 0 / total
-  let left := size - ((List.range n).map floorShare).sum
-  let order := (List.range n).mergeSort fun i j => rest j < rest i || (rest j == rest i && i ≤ j)
-  let marked := (order.take left).foldl (fun a j => a.setIfInBounds j true) (Array.replicate n false)
-  (List.range n).map fun i => floorShare i + if marked.getD i false then 1 else 0
+  match ws with
+  | [] => []
+  | w0 :: rest =>
+    let total := (w0 :: rest).sum
+    let floors := (w0 :: rest).map fun w => size * w / total
+    let left := size - floors.sum
+    if left == 0 then
+      floors
+    else if allEqNat w0 rest then
+      addFirstK left floors
+    else
+      let n := (w0 :: rest).length
+      let weights := (w0 :: rest).toArray
+      let restMod (i : Nat) : Nat := size * weights.getD i 0 % total
+      let floorShare (i : Nat) : Nat := size * weights.getD i 0 / total
+      let order := (List.range n).mergeSort fun i j => restMod j < restMod i || (restMod j == restMod i && i ≤ j)
+      let marked := (order.take left).foldl (fun (a : Array Bool) j => a.setIfInBounds j true) (Array.replicate n false)
+      (List.range n).map fun i => floorShare i + if marked.getD i false then 1 else 0
 
 theorem toArray_getD_nat (ws : List Nat) (i : Nat) : ws.toArray.getD i 0 = ws.getD i 0 := by
   simp [Array.getD, List.getD_eq_getElem?_getD]
@@ -320,14 +360,67 @@ theorem marks_getD (l : List Nat) (a : Array Bool) (i : Nat) (hi : i < a.size) :
     · subst h; simp [Array.getElem_setIfInBounds_self]
     · simp [Array.getElem_setIfInBounds_ne, hi, Ne.symm h, h]
 
+private theorem map_range_getD (ws : List Nat) (f : Nat → Nat) :
+    ((List.range ws.length).map fun i => f (ws.getD i 0)) = ws.map f := by
+  apply List.ext_getElem
+  · simp
+  · intro i h1 h2
+    have h3 : i < ws.length := by simpa using h2
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h3]
+
 theorem largestRemainder_eq_spec (size : Nat) (ws : List Nat) :
     largestRemainder size ws = largestRemainderSpec size ws := by
-  simp only [largestRemainder, largestRemainderSpec, toArray_getD_nat]
-  apply List.map_congr_left
-  intro i hi
-  rw [List.mem_range] at hi
-  rw [marks_getD _ _ _ (by simpa using hi)]
-  simp [Array.getD, hi]
+  cases ws with
+  | nil => simp [largestRemainder, largestRemainderSpec]
+  | cons w0 rest =>
+    simp only [largestRemainder, largestRemainderSpec]
+    have hfl : ((List.range (w0 :: rest).length).map fun i => size * (w0 :: rest).getD i 0 / (w0 :: rest).sum) =
+        (w0 :: rest).map fun w => size * w / (w0 :: rest).sum :=
+      map_range_getD (w0 :: rest) (fun w => size * w / (w0 :: rest).sum)
+    simp only [hfl]
+    split
+    · rename_i hl0
+      have hl0' : size - ((w0 :: rest).map fun w => size * w / (w0 :: rest).sum).sum = 0 := beq_iff_eq.mp hl0
+      simp only [hl0', List.take_zero, List.not_mem_nil, ↓reduceIte, Nat.add_zero]
+      exact hfl.symm
+    · split
+      · rename_i _ heq
+        have hall : ∀ w ∈ (w0 :: rest), w = w0 := fun w hw => by
+          rcases List.mem_cons.mp hw with rfl | hw'
+          · rfl
+          · exact allEqNat_spec heq w hw'
+        have hget : ∀ i, i < (w0 :: rest).length → (w0 :: rest).getD i 0 = w0 := fun i hi => by
+          rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+          exact hall _ (List.getElem_mem hi)
+        have hord : ((List.range (w0 :: rest).length).mergeSort fun i j =>
+            decide (size * (w0 :: rest).getD j 0 % (w0 :: rest).sum < size * (w0 :: rest).getD i 0 % (w0 :: rest).sum) ||
+            ((size * (w0 :: rest).getD j 0 % (w0 :: rest).sum == size * (w0 :: rest).getD i 0 % (w0 :: rest).sum) &&
+              decide (i ≤ j))) = List.range (w0 :: rest).length := by
+          apply List.mergeSort_of_pairwise
+          have hp := List.pairwise_lt_range (n := (w0 :: rest).length)
+          refine List.Pairwise.imp_of_mem ?_ hp
+          intro a b ha hb hlt
+          rw [List.mem_range] at ha hb
+          rw [hget a ha, hget b hb]
+          simp [Nat.le_of_lt hlt]
+        simp only [hord]
+        apply List.ext_getElem
+        · simp [addFirstK_length]
+        · intro i h1 h2
+          have hi : i < (w0 :: rest).length := by simpa using h2
+          rw [addFirstK_getElem _ _ i (by simpa using hi)]
+          simp only [List.getElem_map, List.getElem_range, List.getD_eq_getElem?_getD,
+            List.getElem?_eq_getElem hi, Option.getD_some]
+          have hmem : i ∈ (List.range (w0 :: rest).length).take (size - ((w0 :: rest).map fun w => size * w / (w0 :: rest).sum).sum) ↔
+              i < size - ((w0 :: rest).map fun w => size * w / (w0 :: rest).sum).sum := by
+            rw [List.take_range, List.mem_range]; omega
+          simp only [hmem]
+      · simp only [toArray_getD_nat]
+        apply List.map_congr_left
+        intro i hi
+        rw [List.mem_range] at hi
+        rw [marks_getD _ _ _ (by simpa using hi)]
+        simp [Array.getD]
 
 theorem sum_map_add (l : List Nat) (f g : Nat → Nat) : (l.map fun i => f i + g i).sum = (l.map f).sum + (l.map g).sum := by
   induction l with
