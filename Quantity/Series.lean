@@ -317,10 +317,45 @@ theorem sum_value (s : CompactSeries k κ) (h : s.mantissas.size < 2147483648) :
     rw [sumLoop4_toInt s.mantissas 0 0 0 0 0 (by decide) (by decide) (by decide) (by decide) h (Nat.zero_le _)]
     simp [Quantity.value_adopt, Quantity.value_make, Decimal.val_make]
 
-/-- Columnar exact scaling of all `Int32` mantissas by `k : Int32` into `QuantitySeries` (`Int64`, zero overflow). -/
+def scaleLoop (src : @& Array Int32) (fk : Int64) (i : Nat) (acc : Array Int64) : Array Int64 :=
+  if h : i < src.size then
+    scaleLoop src fk (i + 1) (acc.push (src[i].toInt64 * fk))
+  else
+    acc
+termination_by src.size - i
+
+private theorem scaleLoop_size (src : Array Int32) (fk : Int64) (i : Nat) (acc : Array Int64) (hi : i ≤ src.size) :
+    (scaleLoop src fk i acc).size = acc.size + (src.size - i) := by
+  unfold scaleLoop
+  split
+  · rename_i hlt
+    rw [scaleLoop_size src fk (i + 1) _ (by omega), Array.size_push]; omega
+  · omega
+termination_by src.size - i
+
+private theorem scaleLoop_getElem (src : Array Int32) (fk : Int64) (i : Nat) (acc : Array Int64)
+    (hacc : acc.size = i) (hi : i ≤ src.size)
+    (hprev : ∀ j (hj : j < i), acc[j]'(by omega) = src[j].toInt64 * fk)
+    (k : Nat) (hk : k < src.size) :
+    (scaleLoop src fk i acc)[k]'(by rw [scaleLoop_size src fk i acc hi]; omega) = src[k].toInt64 * fk := by
+  unfold scaleLoop
+  split
+  · rename_i hlt
+    apply scaleLoop_getElem src fk (i + 1) (acc.push (src[i].toInt64 * fk))
+      (by simp [hacc]) (by omega)
+    · intro j hj
+      by_cases hji : j < i
+      · rw [Array.getElem_push_lt (by omega)]; exact hprev j hji
+      · have hjeq : j = i := by omega
+        subst hjeq; simp only [← hacc, Array.getElem_push_eq]
+  · have : k < i := by omega
+    exact hprev k this
+termination_by src.size - i
+
+/-- Columnar exact scaling of all `Int32` mantissas by `k : Int32` into `QuantitySeries` (`Int64`, zero overflow, zero closure). -/
 def scaleInt32 (s : CompactSeries k κ) (factor : Int32) : QuantitySeries k κ :=
   let fk := factor.toInt64
-  ⟨s.unit, s.scale, s.mantissas.map fun m => m.toInt64 * fk⟩
+  ⟨s.unit, s.scale, scaleLoop s.mantissas fk 0 (Array.mkEmpty s.mantissas.size)⟩
 
 private theorem int32_mul_bounds {a b : Int}
     (ha : -2147483648 ≤ a ∧ a ≤ 2147483647) (hb : -2147483648 ≤ b ∧ b ≤ 2147483647) :
@@ -333,9 +368,12 @@ private theorem int32_mul_bounds {a b : Int}
 
 /-- **Exactness theorem**: every element of `scaleInt32` has exact value `m * factor` (zero overflow for all `Int32 × Int32`). -/
 theorem scaleInt32_getElem (s : CompactSeries k κ) (factor : Int32) (i : Nat) (hi : i < s.mantissas.size) :
-    ((s.scaleInt32 factor).mantissas[i]'(by simp [scaleInt32, hi])).toInt =
+    ((s.scaleInt32 factor).mantissas[i]'(by
+      simp only [scaleInt32]; rw [scaleLoop_size _ _ _ _ (Nat.zero_le _)]; simp; exact hi)).toInt =
       s.mantissas[i].toInt * factor.toInt := by
-  simp only [scaleInt32, Array.getElem_map]
+  have hget := scaleLoop_getElem s.mantissas factor.toInt64 0 (Array.mkEmpty s.mantissas.size)
+    (by simp) (Nat.zero_le _) (fun j hj => by omega) i hi
+  simp only [scaleInt32, hget]
   have hm := int32_bounds s.mantissas[i]
   have hf := int32_bounds factor
   have hmc := int32_toInt64_toInt s.mantissas[i]
@@ -344,12 +382,46 @@ theorem scaleInt32_getElem (s : CompactSeries k κ) (factor : Int32) (i : Nat) (
   rw [Int64.toInt_mul, hmc, hfc]
   exact Int.bmod_eq_of_le (by omega) (by omega)
 
-/-- Columnar exact elementwise addition of two same-unit, same-scale `CompactSeries` into `QuantitySeries` (`Int64`, zero overflow). -/
+def addLoop (a b : @& Array Int32) (hsz : a.size = b.size) (i : Nat) (acc : Array Int64) : Array Int64 :=
+  if h : i < a.size then
+    addLoop a b hsz (i + 1) (acc.push (a[i].toInt64 + (b[i]'(by omega)).toInt64))
+  else
+    acc
+termination_by a.size - i
+
+private theorem addLoop_size (a b : Array Int32) (hsz : a.size = b.size) (i : Nat) (acc : Array Int64) (hi : i ≤ a.size) :
+    (addLoop a b hsz i acc).size = acc.size + (a.size - i) := by
+  unfold addLoop
+  split
+  · rename_i hlt
+    rw [addLoop_size a b hsz (i + 1) _ (by omega), Array.size_push]; omega
+  · omega
+termination_by a.size - i
+
+private theorem addLoop_getElem (a b : Array Int32) (hsz : a.size = b.size) (i : Nat) (acc : Array Int64)
+    (hacc : acc.size = i) (hi : i ≤ a.size)
+    (hprev : ∀ j (hj : j < i), acc[j]'(by omega) = a[j].toInt64 + (b[j]'(by omega)).toInt64)
+    (k : Nat) (hk : k < a.size) :
+    (addLoop a b hsz i acc)[k]'(by rw [addLoop_size a b hsz i acc hi]; omega) =
+      a[k].toInt64 + (b[k]'(by omega)).toInt64 := by
+  unfold addLoop
+  split
+  · rename_i hlt
+    apply addLoop_getElem a b hsz (i + 1) (acc.push (a[i].toInt64 + (b[i]'(by omega)).toInt64))
+      (by simp [hacc]) (by omega)
+    · intro j hj
+      by_cases hji : j < i
+      · rw [Array.getElem_push_lt (by omega)]; exact hprev j hji
+      · have hjeq : j = i := by omega
+        subst hjeq; simp only [← hacc, Array.getElem_push_eq]
+  · have : k < i := by omega
+    exact hprev k this
+termination_by a.size - i
+
+/-- Columnar exact elementwise addition of two same-unit, same-scale `CompactSeries` into `QuantitySeries` (`Int64`, zero overflow, zero closure). -/
 def addSame? (a b : CompactSeries k κ) : Option (QuantitySeries k κ) :=
   if h : a.unit = b.unit ∧ a.scale = b.scale ∧ a.mantissas.size = b.mantissas.size then
-    let out := Array.ofFn (n := a.mantissas.size) fun ⟨i, hi⟩ =>
-      a.mantissas[i].toInt64 + (b.mantissas[i]'(by omega)).toInt64
-    some ⟨a.unit, a.scale, out⟩
+    some ⟨a.unit, a.scale, addLoop a.mantissas b.mantissas h.2.2 0 (Array.mkEmpty a.mantissas.size)⟩
   else none
 
 /-- **Exactness theorem**: every element of `addSame?` is exact `a[i] + b[i]` (zero overflow for all `Int32 + Int32`). -/
@@ -361,8 +433,12 @@ theorem addSame?_getElem {a b : CompactSeries k κ} {r : QuantitySeries k κ} (h
   split at h
   · rename_i hcond
     simp only [Option.some.injEq] at h; subst h
-    refine ⟨by simp [hi], by omega, ?_⟩
-    simp only [Array.getElem_ofFn]
+    have hsz : (addLoop a.mantissas b.mantissas hcond.2.2 0 (Array.mkEmpty a.mantissas.size)).size = a.mantissas.size := by
+      rw [addLoop_size _ _ _ _ _ (Nat.zero_le _)]; simp
+    refine ⟨by dsimp only; rw [hsz]; exact hi, by omega, ?_⟩
+    have hget := addLoop_getElem a.mantissas b.mantissas hcond.2.2 0 (Array.mkEmpty a.mantissas.size)
+      (by simp) (Nat.zero_le _) (fun j hj => by omega) i hi
+    dsimp only; rw [hget]
     have ha := int32_bounds a.mantissas[i]
     have hb := int32_bounds (b.mantissas[i]'(by omega))
     have hac := int32_toInt64_toInt a.mantissas[i]
