@@ -151,21 +151,31 @@ private theorem admits_of_sameLowest {s1 s2 : Scale k} {v : Rat}
 @[inline] def sameUnitFast (u1 u2 : @& QUnit') : Bool :=
   withPtrEq u1 u2 (fun _ => u1 == u2) (by intro h; subst h; simp)
 
+theorem sameUnitFast_eq {u1 u2 : QUnit'} (h : sameUnitFast u1 u2 = true) : u1 = u2 := by
+  have hbeq : (u1 == u2) = true := h
+  exact beq_iff_eq.mp hbeq
+
 /-- **Converts to another scale**, exactly: `nonTerminating` when the offset has no decimal amount there,
 `outOfDomain` below the other scale's lowest. -/
 def convert (p : @& Point k) (s : @& Scale k) : Outcome (Point k) :=
   if hlow : sameLowest s p.scale = true then
-    if sameUnitFast s.origin.unit s.unit.1 then
-      match hconv : p.absolute.convert s.unit with
-      | .error e => .error e
-      | .ok absS =>
-        let off := absS - s.origin
+    if hsu : sameUnitFast s.origin.unit s.unit.1 = true then
+      match haff : Quantity.affineConvertSmall5? p.offset p.scale.origin s.origin s.unit (sameUnitFast_eq hsu) with
+      | some off =>
         .ok ⟨s, off, by
-          have hval : off.value + s.origin.value = p.offset.value + p.scale.origin.value := by
-            have hc := (convert_value hconv).1
-            simp only [off, value_sub, hc, value_absolute]; grind
-          rw [hval]
+          rw [Quantity.affineConvertSmall5?_value haff]
           exact admits_of_sameLowest hlow p.admitted⟩
+      | none =>
+        match hconv : p.absolute.convert s.unit with
+        | .error e => .error e
+        | .ok absS =>
+          let off := absS - s.origin
+          .ok ⟨s, off, by
+            have hval : off.value + s.origin.value = p.offset.value + p.scale.origin.value := by
+              have hc := (convert_value hconv).1
+              simp only [off, value_sub, hc, value_absolute]; grind
+            rw [hval]
+            exact admits_of_sameLowest hlow p.admitted⟩
     else
       match hconv : (p.absolute - s.origin).convert s.unit with
       | .error e => .error e
@@ -187,12 +197,18 @@ theorem convert_absolute {p r : Point k} {s : Scale k} (h : p.convert s = .ok r)
   split at h
   · split at h
     · split at h
-      · cases h
-      · rename_i absS hconv
+      · rename_i off haff
         simp only [Except.ok.injEq] at h; subst h
-        have hc := (convert_value hconv).1
         refine ⟨?_, rfl⟩
-        simp only [value_absolute, value_sub, hc]; grind
+        simp only [value_absolute]
+        exact Quantity.affineConvertSmall5?_value haff
+      · split at h
+        · cases h
+        · rename_i absS hconv
+          simp only [Except.ok.injEq] at h; subst h
+          have hc := (convert_value hconv).1
+          refine ⟨?_, rfl⟩
+          simp only [value_absolute, value_sub, hc]; grind
     · split at h
       · cases h
       · rename_i off hconv

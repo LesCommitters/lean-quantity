@@ -1139,6 +1139,262 @@ theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok
 theorem convert_kind {q r : Quantity k κ} {u : QUnit k} (_h : q.convert u = .ok r) : r.kind = q.kind := by
   rfl
 
+/-- Direct zero-intermediate-allocation affine conversion for `Point.convert`:
+when `off` and `origP` are `.mkSmall` in `pow10 = 0`, `uS` has `factor = 5 / d` (`d ≤ 100000`),
+and `origS` is `.mkSmall` with `origS.unit = uS.1`, computes `(off + origP).convert uS - origS`
+in `Int64` registers and allocates a single `.mkSmall` result. -/
+@[no_expose] def affineConvertSmall5? (off origP origS : @& Quantity k) (uS : @& QUnit k)
+    (_hsu : origS.unit = uS.1) : Option (Quantity k) :=
+  match off, origP, origS with
+  | .mkSmall u1 m1 e1 _ _ _ _, .mkSmall u2 m2 e2 _ _ _ _, .mkSmall _u3 m3 e3 _ _ _ _ =>
+    if u1.pow10 == 0 && u2.pow10 == 0 && uS.1.factor.num == 5 && uS.1.factor.den ≤ 100000 &&
+        (-100000000 : Int64) ≤ m1 && m1 ≤ (100000000 : Int64) &&
+        (-100000000 : Int64) ≤ m2 && m2 ≤ (100000000 : Int64) &&
+        (-100000000 : Int64) ≤ m3 && m3 ≤ (100000000 : Int64) &&
+        (-999999900 : Int32) ≤ e1 && e1 ≤ (999999900 : Int32) &&
+        (-999999900 : Int32) ≤ e2 && e2 ≤ (999999900 : Int32) &&
+        (-999999900 : Int32) ≤ e3 && e3 ≤ (999999900 : Int32) then
+      let d12 : Int32 := e1 - e2
+      if (-6 : Int32) ≤ d12 && d12 ≤ (6 : Int32) then
+        let (absM, absE) : Int64 × Int32 :=
+          if d12 ≥ Decimal.i32Zero then
+            (m1 * Decimal.pow10_64_i32 d12 + m2, e2)
+          else
+            (m1 + m2 * Decimal.pow10_64_i32 (-d12), e1)
+        if (-1000000000 : Int64) ≤ absM && absM ≤ (1000000000 : Int64) then
+          let absSM : Int64 := absM * Int64.ofInt (2 * (uS.1.factor.den : Int))
+          let absSE : Int32 := absE - Decimal.i32One
+          let dS : Int32 := absSE - e3
+          if (-6 : Int32) ≤ dS && dS ≤ (2 : Int32) then
+            let (resM, resE) : Int64 × Int32 :=
+              if dS ≥ Decimal.i32Zero then
+                (absSM * Decimal.pow10_64_i32 dS - m3, e3)
+              else
+                (absSM - m3 * Decimal.pow10_64_i32 (-dS), absSE)
+            some (makeSmallFastK resM resE uS)
+          else none
+        else none
+      else none
+    else none
+  | _, _, _ => none
+
+theorem affineConvertSmall5?_value {off origP origS r : Quantity k} {uS : QUnit k}
+    {hsu : origS.unit = uS.1} (h : affineConvertSmall5? off origP origS uS hsu = some r) :
+    r.value + origS.value = off.value + origP.value := by
+  match off, origP, origS with
+  | .mkSmall u1 m1 e1 _ _ _ _, .mkSmall u2 m2 e2 _ _ _ _, .mkSmall u3 m3 e3 _ _ _ _ =>
+    simp only [affineConvertSmall5?] at h
+    split at h
+    · rename_i hcond
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+      rcases hcond with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hu1, hu2⟩, hnum⟩, hden⟩, hm1l⟩, hm1h⟩, hm2l⟩, hm2h⟩, hm3l⟩, hm3h⟩,
+        he1l⟩, he1h⟩, he2l⟩, he2h⟩, he3l⟩, he3h⟩
+      have hfu1 : u1.factor = 1 := QUnit'.factor_eq_one_of_pow10_zero hu1
+      have hfu2 : u2.factor = 1 := QUnit'.factor_eq_one_of_pow10_zero hu2
+      have hfd_pos : 0 < uS.1.factor.den := uS.1.factor.den_pos
+      have hrat : uS.1.factor = (5 : Rat) / (uS.1.factor.den : Rat) := by
+        have := rat_eq_num_div_den uS.1.factor; rw [hnum] at this; exact this
+      have hden_ne : (uS.1.factor.den : Rat) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt hfd_pos)
+      have hm1_b : -(100000000 : Int) ≤ m1.toInt ∧ m1.toInt ≤ 100000000 :=
+        ⟨Int64.le_iff_toInt_le.mp hm1l, Int64.le_iff_toInt_le.mp hm1h⟩
+      have hm2_b : -(100000000 : Int) ≤ m2.toInt ∧ m2.toInt ≤ 100000000 :=
+        ⟨Int64.le_iff_toInt_le.mp hm2l, Int64.le_iff_toInt_le.mp hm2h⟩
+      have hm3_b : -(100000000 : Int) ≤ m3.toInt ∧ m3.toInt ≤ 100000000 :=
+        ⟨Int64.le_iff_toInt_le.mp hm3l, Int64.le_iff_toInt_le.mp hm3h⟩
+      have he1_b : -(999999900 : Int) ≤ e1.toInt ∧ e1.toInt ≤ 999999900 :=
+        ⟨Int32.le_iff_toInt_le.mp he1l, Int32.le_iff_toInt_le.mp he1h⟩
+      have he2_b : -(999999900 : Int) ≤ e2.toInt ∧ e2.toInt ≤ 999999900 :=
+        ⟨Int32.le_iff_toInt_le.mp he2l, Int32.le_iff_toInt_le.mp he2h⟩
+      have he3_b : -(999999900 : Int) ≤ e3.toInt ∧ e3.toInt ≤ 999999900 :=
+        ⟨Int32.le_iff_toInt_le.mp he3l, Int32.le_iff_toInt_le.mp he3h⟩
+      have hd12_eq : (e1 - e2).toInt = e1.toInt - e2.toInt := by
+        rw [Int32.toInt_sub]; exact bmod32_eq (by omega) (by omega)
+      split at h
+      · rename_i hd12
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hd12
+        have hd12_b : -(6 : Int) ≤ (e1 - e2).toInt ∧ (e1 - e2).toInt ≤ 6 :=
+          ⟨Int32.le_iff_toInt_le.mp hd12.1, Int32.le_iff_toInt_le.mp hd12.2⟩
+        have habs_val :
+            let p := if e1 - e2 ≥ Decimal.i32Zero then
+              (m1 * Decimal.pow10_64_i32 (e1 - e2) + m2, e2)
+            else
+              (m1 + m2 * Decimal.pow10_64_i32 (-(e1 - e2)), e1)
+            (p.1.toInt : Rat) * (10 : Rat) ^ p.2.toInt =
+              (m1.toInt : Rat) * (10 : Rat) ^ e1.toInt + (m2.toInt : Rat) * (10 : Rat) ^ e2.toInt ∧
+            -(999999900 : Int) ≤ p.2.toInt ∧ p.2.toInt ≤ 999999900 := by
+          dsimp only
+          split
+          · rename_i hge
+            have hge' : 0 ≤ (e1 - e2).toInt := by
+              have := Int32.le_iff_toInt_le.mp hge; rwa [Decimal.i32Zero_eq] at this
+            have hp := Decimal.pow10_64_i32_toInt (e1 - e2) hge' (by omega)
+            have hpow_le : ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) ≤ 1000000 :=
+              Int.ofNat_le.mpr (Nat.le_trans (m := 10 ^ 6) (Nat.pow_le_pow_right (by decide) (by omega)) (by decide))
+            have hpow_ge : (0 : Int) ≤ ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
+            have hmul : (m1 * Decimal.pow10_64_i32 (e1 - e2)).toInt =
+                m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) := by
+              rw [Int64.toInt_mul, hp]
+              have h1 := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ m1.toInt ∧ m1.toInt ≤ 2000000000 by omega) (show -(2000000000 : Int) ≤ ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) ∧ ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) ≤ 2000000000 by omega)
+              exact bmod64_eq (by omega) (by omega)
+            have hadd : (m1 * Decimal.pow10_64_i32 (e1 - e2) + m2).toInt =
+                m1.toInt * ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) + m2.toInt := by
+              rw [Int64.toInt_add, hmul]
+              have h1 := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ m1.toInt ∧ m1.toInt ≤ 2000000000 by omega) (show -(2000000000 : Int) ≤ ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) ∧ ((10 ^ (e1 - e2).toInt.toNat : Nat) : Int) ≤ 2000000000 by omega)
+              exact bmod64_eq (by omega) (by omega)
+            refine ⟨?_, he2_b.1, he2_b.2⟩
+            rw [hadd]; push_cast
+            have hzp : (10 : Rat) ^ e1.toInt = (10 : Rat) ^ ((e1 - e2).toInt.toNat : Int) * (10 : Rat) ^ e2.toInt := by
+              rw [← ten_zpow_add]; congr 1; omega
+            rw [hzp, Rat.zpow_natCast]; grind
+          · rename_i hlt
+            have hlt' : (e1 - e2).toInt < 0 := by
+              have hiff := Int32.le_iff_toInt_le (x := Decimal.i32Zero) (y := e1 - e2)
+              rw [Decimal.i32Zero_eq] at hiff
+              exact Int.not_le.mp (fun h => hlt (hiff.mpr h))
+            have hneg : (-(e1 - e2)).toInt = -(e1 - e2).toInt := by
+              rw [Int32.toInt_neg]; exact bmod32_eq (by omega) (by omega)
+            have hp := Decimal.pow10_64_i32_toInt (-(e1 - e2)) (by omega) (by omega)
+            have hpow_le : ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) ≤ 1000000 :=
+              Int.ofNat_le.mpr (Nat.le_trans (m := 10 ^ 6) (Nat.pow_le_pow_right (by decide) (by omega)) (by decide))
+            have hpow_ge : (0 : Int) ≤ ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
+            have hmul : (m2 * Decimal.pow10_64_i32 (-(e1 - e2))).toInt =
+                m2.toInt * ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) := by
+              rw [Int64.toInt_mul, hp]
+              have h1 := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ m2.toInt ∧ m2.toInt ≤ 2000000000 by omega) (show -(2000000000 : Int) ≤ ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) ∧ ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) ≤ 2000000000 by omega)
+              exact bmod64_eq (by omega) (by omega)
+            have hadd : (m1 + m2 * Decimal.pow10_64_i32 (-(e1 - e2))).toInt =
+                m1.toInt + m2.toInt * ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) := by
+              rw [Int64.toInt_add, hmul]
+              have h1 := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ m2.toInt ∧ m2.toInt ≤ 2000000000 by omega) (show -(2000000000 : Int) ≤ ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) ∧ ((10 ^ (-(e1 - e2)).toInt.toNat : Nat) : Int) ≤ 2000000000 by omega)
+              exact bmod64_eq (by omega) (by omega)
+            refine ⟨?_, he1_b.1, he1_b.2⟩
+            rw [hadd]; push_cast
+            have hzp : (10 : Rat) ^ e2.toInt = (10 : Rat) ^ ((-(e1 - e2)).toInt.toNat : Int) * (10 : Rat) ^ e1.toInt := by
+              rw [← ten_zpow_add]; congr 1; omega
+            rw [hzp, Rat.zpow_natCast]; grind
+        generalize (if e1 - e2 ≥ Decimal.i32Zero then
+          (m1 * Decimal.pow10_64_i32 (e1 - e2) + m2, e2)
+        else
+          (m1 + m2 * Decimal.pow10_64_i32 (-(e1 - e2)), e1)) = absP at habs_val h
+        rcases habs_val with ⟨habs_eq, habsE_l, habsE_h⟩
+        split at h
+        · rename_i habs
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at habs
+          have habsM_b : -(1000000000 : Int) ≤ absP.1.toInt ∧ absP.1.toInt ≤ 1000000000 :=
+            ⟨Int64.le_iff_toInt_le.mp habs.1, Int64.le_iff_toInt_le.mp habs.2⟩
+          have hf2d : (Int64.ofInt (2 * (uS.1.factor.den : Int))).toInt = 2 * (uS.1.factor.den : Int) := by
+            rw [Int64.toInt_ofInt]; exact bmod64_eq (by omega) (by omega)
+          have habsSM_b : -(200000000000000 : Int) ≤ absP.1.toInt * (2 * (uS.1.factor.den : Int)) ∧
+              absP.1.toInt * (2 * (uS.1.factor.den : Int)) ≤ 200000000000000 := by
+            have h1 := Int.mul_le_mul_of_nonneg_right habsM_b.2 (show (0 : Int) ≤ 2 * (uS.1.factor.den : Int) by omega)
+            have h2 := Int.mul_le_mul_of_nonneg_right habsM_b.1 (show (0 : Int) ≤ 2 * (uS.1.factor.den : Int) by omega)
+            have h3 := Int.mul_le_mul_of_nonneg_left (show 2 * (uS.1.factor.den : Int) ≤ 200000 by omega) (show (0 : Int) ≤ 1000000000 by omega)
+            omega
+          have habsSM : (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int))).toInt =
+              absP.1.toInt * (2 * (uS.1.factor.den : Int)) := by
+            rw [Int64.toInt_mul, hf2d]; exact bmod64_eq (by omega) (by omega)
+          have habsSE : (absP.2 - Decimal.i32One).toInt = absP.2.toInt - 1 := by
+            rw [Int32.toInt_sub, Decimal.i32One_eq]; change (absP.2.toInt - 1).bmod (2 ^ 32) = absP.2.toInt - 1
+            exact bmod32_eq (by omega) (by omega)
+          have hdS_eq : (absP.2 - Decimal.i32One - e3).toInt = absP.2.toInt - 1 - e3.toInt := by
+            rw [Int32.toInt_sub, habsSE]; exact bmod32_eq (by omega) (by omega)
+          split at h
+          · rename_i hdS
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hdS
+            have hdS_b : -(6 : Int) ≤ (absP.2 - Decimal.i32One - e3).toInt ∧
+                (absP.2 - Decimal.i32One - e3).toInt ≤ 2 :=
+              ⟨Int32.le_iff_toInt_le.mp hdS.1, Int32.le_iff_toInt_le.mp hdS.2⟩
+            simp only [Option.some.injEq] at h; subst h
+            rw [makeSmallFastK_value]
+            have hres_eq :
+                let q := if absP.2 - Decimal.i32One - e3 ≥ Decimal.i32Zero then
+                  (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) * Decimal.pow10_64_i32 (absP.2 - Decimal.i32One - e3) - m3, e3)
+                else
+                  (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) - m3 * Decimal.pow10_64_i32 (-(absP.2 - Decimal.i32One - e3)), absP.2 - Decimal.i32One)
+                (q.1.toInt : Rat) * (10 : Rat) ^ q.2.toInt + (m3.toInt : Rat) * (10 : Rat) ^ e3.toInt =
+                  (absP.1.toInt * (2 * (uS.1.factor.den : Int)) : Rat) * (10 : Rat) ^ (absP.2.toInt - 1) := by
+              dsimp only
+              split
+              · rename_i hge
+                have hge' : 0 ≤ (absP.2 - Decimal.i32One - e3).toInt := by
+                  have := Int32.le_iff_toInt_le.mp hge; rwa [Decimal.i32Zero_eq] at this
+                have hp := Decimal.pow10_64_i32_toInt (absP.2 - Decimal.i32One - e3) hge' (by omega)
+                have hpow_le : ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) ≤ 100 :=
+                  Int.ofNat_le.mpr (Nat.le_trans (m := 10 ^ 2) (Nat.pow_le_pow_right (by decide) (by omega)) (by decide))
+                have hpow_ge : (0 : Int) ≤ ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
+                have hmul_b : -(20000000000000000 : Int) ≤
+                    (absP.1.toInt * (2 * (uS.1.factor.den : Int))) * ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) ∧
+                    (absP.1.toInt * (2 * (uS.1.factor.den : Int))) * ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) ≤ 20000000000000000 := by
+                  have h1 := Int.mul_le_mul_of_nonneg_right habsSM_b.2 (show (0 : Int) ≤ ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) by omega)
+                  have h2 := Int.mul_le_mul_of_nonneg_right habsSM_b.1 (show (0 : Int) ≤ ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) by omega)
+                  have h3 := Int.mul_le_mul_of_nonneg_left (show ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) ≤ 100 by omega) (show (0 : Int) ≤ 200000000000000 by omega)
+                  omega
+                have hmul : (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) * Decimal.pow10_64_i32 (absP.2 - Decimal.i32One - e3)).toInt =
+                    (absP.1.toInt * (2 * (uS.1.factor.den : Int))) * ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) := by
+                  rw [Int64.toInt_mul, habsSM, hp]; exact bmod64_eq (by omega) (by omega)
+                have hsub : (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) * Decimal.pow10_64_i32 (absP.2 - Decimal.i32One - e3) - m3).toInt =
+                    (absP.1.toInt * (2 * (uS.1.factor.den : Int))) * ((10 ^ (absP.2 - Decimal.i32One - e3).toInt.toNat : Nat) : Int) - m3.toInt := by
+                  rw [Int64.toInt_sub, hmul]; exact bmod64_eq (by omega) (by omega)
+                rw [hsub]; push_cast
+                have hzp : (10 : Rat) ^ (absP.2.toInt - 1) =
+                    (10 : Rat) ^ ((absP.2 - Decimal.i32One - e3).toInt.toNat : Int) * (10 : Rat) ^ e3.toInt := by
+                  rw [← ten_zpow_add]; congr 1; omega
+                rw [hzp, Rat.zpow_natCast]; grind
+              · rename_i hlt
+                have hlt' : (absP.2 - Decimal.i32One - e3).toInt < 0 := by
+                  have hiff := Int32.le_iff_toInt_le (x := Decimal.i32Zero) (y := absP.2 - Decimal.i32One - e3)
+                  rw [Decimal.i32Zero_eq] at hiff
+                  exact Int.not_le.mp (fun h => hlt (hiff.mpr h))
+                have hneg : (-(absP.2 - Decimal.i32One - e3)).toInt = -(absP.2 - Decimal.i32One - e3).toInt := by
+                  rw [Int32.toInt_neg]; exact bmod32_eq (by omega) (by omega)
+                have hp := Decimal.pow10_64_i32_toInt (-(absP.2 - Decimal.i32One - e3)) (by omega) (by omega)
+                have hpow_le : ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) ≤ 1000000 :=
+                  Int.ofNat_le.mpr (Nat.le_trans (m := 10 ^ 6) (Nat.pow_le_pow_right (by decide) (by omega)) (by decide))
+                have hpow_ge : (0 : Int) ≤ ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) := Int.natCast_nonneg _
+                have hmul : (m3 * Decimal.pow10_64_i32 (-(absP.2 - Decimal.i32One - e3))).toInt =
+                    m3.toInt * ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) := by
+                  rw [Int64.toInt_mul, hp]
+                  have h1 := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ m3.toInt ∧ m3.toInt ≤ 2000000000 by omega) (show -(2000000000 : Int) ≤ ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) ∧ ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) ≤ 2000000000 by omega)
+                  exact bmod64_eq (by omega) (by omega)
+                have hsub : (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) - m3 * Decimal.pow10_64_i32 (-(absP.2 - Decimal.i32One - e3))).toInt =
+                    absP.1.toInt * (2 * (uS.1.factor.den : Int)) - m3.toInt * ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) := by
+                  rw [Int64.toInt_sub, habsSM, hmul]
+                  have h1 := Decimal.mul_bound_2e9 (show -(2000000000 : Int) ≤ m3.toInt ∧ m3.toInt ≤ 2000000000 by omega) (show -(2000000000 : Int) ≤ ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) ∧ ((10 ^ (-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Nat) : Int) ≤ 2000000000 by omega)
+                  exact bmod64_eq (by omega) (by omega)
+                rw [hsub, habsSE]; push_cast
+                have hzp : (10 : Rat) ^ e3.toInt =
+                    (10 : Rat) ^ ((-(absP.2 - Decimal.i32One - e3)).toInt.toNat : Int) * (10 : Rat) ^ (absP.2.toInt - 1) := by
+                  rw [← ten_zpow_add]; congr 1; omega
+                rw [hzp, Rat.zpow_natCast]; grind
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfu1, hfu2, Rat.mul_one] at hsu ⊢
+            rw [hsu]
+            have hfactor_dist :
+                ((if absP.2 - Decimal.i32One - e3 ≥ Decimal.i32Zero then
+                    (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) * Decimal.pow10_64_i32 (absP.2 - Decimal.i32One - e3) - m3, e3)
+                  else
+                    (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) - m3 * Decimal.pow10_64_i32 (-(absP.2 - Decimal.i32One - e3)), absP.2 - Decimal.i32One)).1.toInt : Rat) *
+                  (10 : Rat) ^ (if absP.2 - Decimal.i32One - e3 ≥ Decimal.i32Zero then
+                    (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) * Decimal.pow10_64_i32 (absP.2 - Decimal.i32One - e3) - m3, e3)
+                  else
+                    (absP.1 * Int64.ofInt (2 * (uS.1.factor.den : Int)) - m3 * Decimal.pow10_64_i32 (-(absP.2 - Decimal.i32One - e3)), absP.2 - Decimal.i32One)).2.toInt * uS.1.factor +
+                (m3.toInt : Rat) * (10 : Rat) ^ e3.toInt * uS.1.factor =
+                ((absP.1.toInt * (2 * (uS.1.factor.den : Int)) : Rat) * (10 : Rat) ^ (absP.2.toInt - 1)) * uS.1.factor := by
+              rw [← Rat.add_mul, hres_eq]
+            rw [hfactor_dist, ← habs_eq, show absP.2.toInt - 1 = absP.2.toInt + (-1 : Int) by omega,
+              ten_zpow_add, Rat.zpow_neg, Rat.zpow_one]
+            have hcancel : (2 * ((uS.1.factor.den : Int) : Rat) * (10 : Rat)⁻¹) * uS.1.factor = 1 := by
+              have h2 : (2 * (uS.1.factor.den : Rat) * (10 : Rat)⁻¹) * ((5 : Rat) / (uS.1.factor.den : Rat)) = 1 := by grind
+              push_cast
+              exact (congrArg (fun x => 2 * (uS.1.factor.den : Rat) * (10 : Rat)⁻¹ * x) hrat).trans h2
+            grind
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+  | .mkBig .., _, _ => simp [affineConvertSmall5?] at h
+  | .mkSmall .., .mkBig .., _ => simp [affineConvertSmall5?] at h
+  | .mkSmall .., .mkSmall .., .mkBig .. => simp [affineConvertSmall5?] at h
+
 /-- `nonTerminating` is honest: no amount in the unit has the quantity's value. -/
 theorem convert_nonTerminating {q : Quantity k κ} {u : QUnit k} (h : q.convert u = .error .nonTerminating) :
     ∀ d : Decimal, (make d u).value ≠ q.value := by

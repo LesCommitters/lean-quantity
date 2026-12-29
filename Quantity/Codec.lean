@@ -2251,17 +2251,21 @@ def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (m
               let ch := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
               if ch == 47 || ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then 0
               else ch.toUInt64
-            else packCleanShortSym t symStart 0 0
+            else packRawSymRange t symStart len 0 0
           if pk != 0 then
             match lookupShortSym c.shortKeys c.shortVals pk with
             | some (u, none) =>
               .ok ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
             | some (u, some s) =>
-              .ok ⟨u.dimension, some s, (Quantity.makeSmallFast signedM exp ⟨u, rfl⟩).adopt⟩
+              .ok ⟨u.dimension, some s, Quantity.makeSmallFastK signedM exp ⟨u, rfl⟩⟩
             | none =>
-              match tryDecodeSlashFast c t symStart len signedM exp with
-              | some d => .ok d
-              | none => readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
+              match lookupSlashSym c.slashKeys c.slashVals pk with
+              | some u =>
+                .ok ⟨u.dimension, none, Quantity.makeSmallFast signedM exp ⟨u, rfl⟩⟩
+              | none =>
+                match tryDecodeSlashFast c t symStart len signedM exp with
+                | some d => .ok d
+                | none => readTextWith c.codec.vocabulary n c.exact c.folded c.units t c.shortKeys c.shortVals
           else
             match tryDecodeSlashFast c t symStart len signedM exp with
             | some d => .ok d
