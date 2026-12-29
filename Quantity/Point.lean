@@ -148,11 +148,14 @@ private theorem admits_of_sameLowest {s1 s2 : Scale k} {v : Rat}
       have heq : l1.equiv l2 := of_decide_eq_true h
       rw [Quantity.equiv] at heq; rw [heq]; exact ha
 
+@[inline] def sameUnitFast (u1 u2 : @& QUnit') : Bool :=
+  withPtrEq u1 u2 (fun _ => u1 == u2) (by intro h; subst h; simp)
+
 /-- **Converts to another scale**, exactly: `nonTerminating` when the offset has no decimal amount there,
 `outOfDomain` below the other scale's lowest. -/
 def convert (p : @& Point k) (s : @& Scale k) : Outcome (Point k) :=
   if hlow : sameLowest s p.scale = true then
-    if s.origin.unit == s.unit.1 then
+    if sameUnitFast s.origin.unit s.unit.1 then
       match hconv : p.absolute.convert s.unit with
       | .error e => .error e
       | .ok absS =>
