@@ -1585,7 +1585,7 @@ theorem convertRounded_within (q : Quantity k κ) (u : QUnit k) (scale : Nat) (m
 
 /-- Unboxed `Int64` fast path for `Quantity.round` and `Quantity.convertRoundedTo` when `x` and `quantum` are
 `.mkSmall` in the same decimal unit (`ux.pow10 = uq.pow10 ≠ notPow10`) and `quantum` is a power-of-10 step (`mq = 1`). -/
-@[no_expose] def roundSmall? (x quantum : Quantity k κ) (mode : RoundingMode) : Option (Quantity k κ) :=
+@[no_expose] def roundSmall? (x quantum : @& Quantity k κ) (mode : RoundingMode) : Option (Quantity k κ) :=
   match x, quantum with
   | .mkSmall ux mx ex _ _ _ _, .mkSmall uq mq eq hdq _ _ _ =>
     if mode != .unnecessary && ux.pow10 != notPow10 && ux.pow10 == uq.pow10 && mq == i64One then
@@ -1597,7 +1597,7 @@ theorem convertRounded_within (q : Quantity k κ) (u : QUnit k) (scale : Nat) (m
           let k' : Nat := (-shift.toInt).toNat
           let p : Int64 := (pow10U64Q k').toInt64
           let r : Int64 := roundInt64Div mx p mode
-          some (makeSmallFast r eq ⟨uq, hdq⟩).adopt
+          some (makeSmallFastK r eq ⟨uq, hdq⟩)
         else if Decimal.i32Zero ≤ shift then
           some x
         else none
@@ -1652,7 +1652,7 @@ theorem roundSmall?_spec {x quantum r : Quantity k κ} {mode} (h : roundSmall? x
           have ⟨hp_eq, hp_b1, hp_b2⟩ := pow10U64Q_toInt64 _ hk1 hk2
           have hrr := roundInt64Div_eq_roundRat mx _ mode ⟨hmx1, hmx2⟩ ⟨hp_b1, hp_b2⟩
           refine ⟨hqpos, ?_, hmode⟩
-          rw [value_adopt, makeSmallFast_value, hrr, hratio]
+          rw [makeSmallFastK_value, hrr, hratio]
           have hdiv_eq : (mx.toInt : Rat) / (((pow10U64Q (-(ex - eq).toInt).toNat).toInt64).toInt : Rat) =
               (mx.toInt : Rat) * (10 : Rat) ^ (ex.toInt - eq.toInt) := by
             rw [hp_eq]
