@@ -571,6 +571,16 @@ theorem makeSmallFast_value (m : Int64) (e : Int32) (u : QUnit k) :
   else
     (makeSmallFast m e u).adopt
 
+theorem makeSmallFastK_unit (m : Int64) (e : Int32) (u : QUnit k) :
+    (makeSmallFastK m e u : Quantity k κ).unit = u.1 := by
+  unfold makeSmallFastK; split
+  · rfl
+  · split
+    · split
+      · rfl
+      · rw [adopt_unit, makeSmallFast_unit]
+    · rw [adopt_unit, makeSmallFast_unit]
+
 theorem makeSmallFastK_value (m : Int64) (e : Int32) (u : QUnit k) :
     (makeSmallFastK m e u : Quantity k κ).value = (m.toInt : Rat) * (10 : Rat) ^ e.toInt * u.1.factor := by
   unfold makeSmallFastK; split
@@ -1011,7 +1021,7 @@ private theorem convertSmallInt_spec (uq : QUnit') (mq : Int64) (eq : Int32) (u 
       let f2d : Int64 := Int64.ofInt (2 * (u.1.factor.den : Int))
       let prod : Int64 := mq * f2d
       let ne : Int32 := eq - Decimal.i32One
-      .ok (makeSmallFast prod ne u).adopt
+      .ok (makeSmallFastK prod ne u)
     else if uq.factor = u.1.factor then
       .ok (.mkSmall u.1 mq eq u.2 hins hze hnt)
     else
@@ -1101,8 +1111,8 @@ theorem convert_value {q r : Quantity k κ} {u : QUnit k} (h : q.convert u = .ok
           have hrat : u.1.factor = (5 : Rat) / (u.1.factor.den : Rat) := by
             have := rat_eq_num_div_den u.1.factor; rw [hsr.2.1] at this; exact this
           have hden_ne : (u.1.factor.den : Rat) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt hfd_pos)
-          refine ⟨?_, by rw [adopt_unit, makeSmallFast_unit]⟩
-          rw [value_adopt, makeSmallFast_value, hprod, hne]
+          refine ⟨?_, by rw [makeSmallFastK_unit]⟩
+          rw [makeSmallFastK_value, hprod, hne]
           simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfuq, Rat.mul_one]
           rw [hrat, show eq.toInt - 1 = eq.toInt + (-1 : Int) by omega, ten_zpow_add, Rat.zpow_neg, Rat.zpow_one]
           push_cast; grind
@@ -1505,7 +1515,7 @@ private theorem pow10U64Q_toInt64 (k : Nat) (hk1 : 1 ≤ k) (hk2 : k ≤ 18) :
         let k' := (-shift).toNat
         let p : Int64 := (pow10U64Q k').toInt64
         let r : Int64 := roundInt64Div mq p mode
-        (makeSmallFast r (Int32.ofInt (-(scale : Int))) u).adopt
+        makeSmallFastK r (Int32.ofInt (-(scale : Int))) u
       else
         (make (Decimal.make (roundRat (q.value / u.1.factor * (10 : Rat) ^ scale) mode) (-(scale : Int))) u).adopt
     else
@@ -1534,7 +1544,7 @@ private theorem convertRoundedWithin_value (q : Quantity k κ) (u : QUnit k) (sc
         have hsc : (Int32.ofInt (-(scale : Int))).toInt = -(scale : Int) := by
           have : scale ≤ 18 := h.2.2.1
           rw [Int32.toInt_ofInt]; exact bmod32_eq (by omega) (by omega)
-        rw [value_adopt, makeSmallFast_value, hrr, hsc, hp_eq]
+        rw [makeSmallFastK_value, hrr, hsc, hp_eq]
         have hrat_eq : (mq.toInt : Rat) / (((10 : Int) ^ (-(eq.toInt + (uq.pow10.toInt - u.1.pow10.toInt) + ↑scale)).toNat : Int) : Rat) =
             (Quantity.mkSmall uq mq eq hdim hins hze hnt : Quantity k κ).value / u.1.factor * (10 : Rat) ^ scale := by
           simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hfuq, hfu]

@@ -126,11 +126,13 @@ theorem translate_difference {p q r : Point k} (h : translate q (difference p q)
 
 theorem difference_self (p : Point k) : (difference p p).value = 0 := by rw [value_difference]; grind
 
-def sameLowest (s1 s2 : Scale k) : Bool :=
+@[inline] def sameLowest (s1 s2 : @& Scale k) : Bool :=
   match s1.lowest, s2.lowest with
   | none, _ => true
   | some _, none => false
-  | some l1, some l2 => decide (l1.equiv l2)
+  | some l1, some l2 =>
+    withPtrEq l1 l2 (fun _ => decide (l1.equiv l2)) (by
+      intro h; subst h; simp [Quantity.equiv])
 
 private theorem admits_of_sameLowest {s1 s2 : Scale k} {v : Rat}
     (h : sameLowest s1 s2 = true) (ha : s2.admits v = true) : s1.admits v = true := by
