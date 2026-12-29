@@ -2772,6 +2772,64 @@ decreasing_by
   rw [UInt64.toNat_mod]
   exact Nat.mod_lt _ (Nat.pos_of_ne_zero hbn)
 
+/-- Fast unboxed GCD specialized for the common prime denominators `3` and `7` (magic-multiply `%` instead of Euclidean `udiv` loop). -/
+@[inline] private def gcdSmallDen64 (a b : UInt64) : UInt64 :=
+  if b == 3 then if a % 3 == 0 then 3 else 1
+  else if b == 7 then if a % 7 == 0 then 7 else 1
+  else gcdU64 a b
+
+private theorem nat_gcd_three (n : Nat) : Nat.gcd n 3 = if n % 3 = 0 then 3 else 1 := by
+  have h : Nat.gcd n 3 = Nat.gcd 3 (n % 3) := by rw [Nat.gcd_comm, Nat.gcd_rec, Nat.gcd_comm]
+  rw [h]
+  have hlt : n % 3 < 3 := Nat.mod_lt n (by decide)
+  match hm : n % 3 with
+  | 0 => simp
+  | 1 => simp
+  | 2 => simp
+  | k + 3 => omega
+
+private theorem nat_gcd_seven (n : Nat) : Nat.gcd n 7 = if n % 7 = 0 then 7 else 1 := by
+  have h : Nat.gcd n 7 = Nat.gcd 7 (n % 7) := by rw [Nat.gcd_comm, Nat.gcd_rec, Nat.gcd_comm]
+  rw [h]
+  have hlt : n % 7 < 7 := Nat.mod_lt n (by decide)
+  match hm : n % 7 with
+  | 0 => simp
+  | 1 => simp
+  | 2 => simp
+  | 3 => simp
+  | 4 => simp
+  | 5 => simp
+  | 6 => simp
+  | k + 7 => omega
+
+private theorem gcdSmallDen64_toNat (a b : UInt64) : (gcdSmallDen64 a b).toNat = Nat.gcd a.toNat b.toNat := by
+  unfold gcdSmallDen64
+  split
+  · rename_i hb3
+    have hb : b.toNat = 3 := by rw [beq_iff_eq.mp hb3]; decide
+    rw [hb, nat_gcd_three]
+    split
+    · rename_i hm0
+      have h0 : a.toNat % 3 = 0 := by
+        have := congrArg UInt64.toNat (beq_iff_eq.mp hm0); rw [UInt64.toNat_mod] at this; exact this
+      simp [h0]
+    · rename_i hm0
+      have h0 : a.toNat % 3 ≠ 0 := fun hz => hm0 (beq_iff_eq.mpr (UInt64.toNat_inj.mp (by rw [UInt64.toNat_mod]; exact hz)))
+      simp [h0]
+  · split
+    · rename_i _ hb7
+      have hb : b.toNat = 7 := by rw [beq_iff_eq.mp hb7]; decide
+      rw [hb, nat_gcd_seven]
+      split
+      · rename_i hm0
+        have h0 : a.toNat % 7 = 0 := by
+          have := congrArg UInt64.toNat (beq_iff_eq.mp hm0); rw [UInt64.toNat_mod] at this; exact this
+        simp [h0]
+      · rename_i hm0
+        have h0 : a.toNat % 7 ≠ 0 := fun hz => hm0 (beq_iff_eq.mpr (UInt64.toNat_inj.mp (by rw [UInt64.toNat_mod]; exact hz)))
+        simp [h0]
+    · exact gcdU64_toNat a b
+
 /-- Unboxed `UInt64` factor-of-2/5 stripper packed into a single `UInt64`:
 `rem = p % 1024`, `shift = (p / 1024) % 16`, `mul = p / 16384`. Zero heap allocations, zero `Nat`. -/
 private def splitSmallDen64Loop (d mul shift : UInt64) (fuel : Nat) : UInt64 :=
@@ -2954,7 +3012,7 @@ amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km
           .ok (makeSmallFast num' ne ⟨uDiv, by simp [uDiv, QUnit'.div_dimension, hdx, hdy]⟩)
       else
         let mxAbs : UInt64 := absInt64ToUInt64 mx
-        let g : UInt64 := gcdU64 mxAbs rem
+        let g : UInt64 := gcdSmallDen64 mxAbs rem
         let rem' : UInt64 := divIfNe1U64 rem g
         let mx' : Int64 := divIfNe1I64 mx g
         let num' : Int64 := mx' * mul.toInt64
@@ -2965,8 +3023,10 @@ amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km
           else
             let uDiv : QUnit' := ux.div uy
             .ok (makeSmallFast num' ne ⟨uDiv, by simp [uDiv, QUnit'.div_dimension, hdx, hdy]⟩)
-        else if hfast : ux.pow10 = zeroPow8 ∧ uy.pow10 = zeroPow8 ∧ 1 < rem'.toNat ∧ rem'.toNat % 10 ≠ 0 then
-          .ok (makeSmallFast num' ne ⟨QUnit'.ofInvNat kDiv rem'.toNat hfast.2.2.1 hfast.2.2.2, by simp [hdk]⟩)
+        else if hfast : ux.pow10 = zeroPow8 ∧ uy.pow10 = zeroPow8 ∧ (1 : UInt64) < rem' ∧ rem' % 10 ≠ 0 then
+          .ok (makeSmallFast num' ne ⟨QUnit'.ofInvNat kDiv rem'.toNat (show 1 < rem'.toNat from hfast.2.2.1)
+            (fun hz => hfast.2.2.2 (UInt64.toNat_inj.mp (by rw [UInt64.toNat_mod]; exact hz))),
+            by rw [QUnit'.ofInvNat_dimension, hdk]⟩)
         else
           let hpos : (0 : Rat) < (1 : Rat) / (rem'.toNat : Rat) := by
             have hmy1 : 1 ≤ my.toInt := by have := Int64.le_iff_toInt_le.mp hcond.2.2.1; rw [divMinY64_eq] at this; exact this
@@ -2977,7 +3037,7 @@ amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km
             have hrem'pos : 0 < rem'.toNat := by
               dsimp only [rem', divIfNe1U64]; split
               · exact hs.2.1
-              · rw [UInt64.toNat_div, gcdU64_toNat]
+              · rw [UInt64.toNat_div, gcdSmallDen64_toNat]
                 exact Nat.div_pos (Nat.le_of_dvd hs.2.1 (Nat.gcd_dvd_right _ _)) (Nat.gcd_pos_of_pos_right _ hs.2.1)
             rw [Rat.div_def]; exact Rat.mul_pos (by decide) (Rat.inv_pos.2 (by exact_mod_cast hrem'pos))
           let uDiv : QUnit' := ux.div uy
@@ -3107,9 +3167,9 @@ theorem divide_value {x : Quantity a κ₁} {y : Quantity b κ₂} {r} (h : divi
         · rename_i _
           let mxAbs : UInt64 := absInt64ToUInt64 mx
           have hmxAbs : mxAbs.toNat = mx.toInt.natAbs := absInt64ToUInt64_toNat mx (by omega)
-          let g : UInt64 := gcdU64 mxAbs rem
+          let g : UInt64 := gcdSmallDen64 mxAbs rem
           have hg_nat : g.toNat = Nat.gcd mx.toInt.natAbs rem.toNat := by
-            dsimp only [g]; rw [gcdU64_toNat, hmxAbs]
+            dsimp only [g]; rw [gcdSmallDen64_toNat, hmxAbs]
           have hg_pos : 0 < g.toNat := by rw [hg_nat]; exact Nat.gcd_pos_of_pos_right _ hrem_pos
           have hg_le : g.toNat ≤ 1000 := by rw [hg_nat]; exact Nat.le_trans (Nat.gcd_le_right _ hrem_pos) (by omega)
           let rem' : UInt64 := divIfNe1U64 rem g

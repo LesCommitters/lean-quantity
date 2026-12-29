@@ -2077,7 +2077,7 @@ def i32Neg2 : Int32 := -2
     else ""
   else ""
 
-/-- Precompute a 256-slot direct-mapped table (with 2-slot linear probe) for `fastBase` (zero `Prod` alloc, zero `HashMap` lookup in `Compiled.encode`). -/
+/-- Precompute a 256-slot Fibonacci-hashed table (with 4-slot linear probe) for `fastBase` (zero `Prod` alloc, zero `HashMap` lookup in `Compiled.encode`). -/
 def Codec.fastBaseTable (fb : Std.HashMap (Dimension × Option String) String) :
     Array UInt64 × Array (Option (Dimension × Option String × String × Nat)) := Id.run do
   let mut keys : Array UInt64 := Array.replicate 256 0
@@ -2085,15 +2085,13 @@ def Codec.fastBaseTable (fb : Std.HashMap (Dimension × Option String) String) :
   for ((d, kd), sym) in fb.toList do
     let h : UInt64 := match kd with | none => d.hash | some s => mixHash d.hash (hash s)
     let pk := if h == 0 then 1 else h
-    let s0 := ((pk ^^^ (pk >>> 16)) &&& 255).toNat
-    if keys[s0]! == 0 then
-      keys := keys.set! s0 pk
-      vals := vals.set! s0 (some (d, kd, sym, sym.length))
-    else
-      let s1 := (s0 + 1) &&& 255
-      if keys[s1]! == 0 then
-        keys := keys.set! s1 pk
-        vals := vals.set! s1 (some (d, kd, sym, sym.length))
+    let s0 := ((pk * 0x9e3779b97f4a7c15) >>> 56).toNat
+    for probe in [:4] do
+      let slot := (s0 + probe) &&& 255
+      if keys[slot]! == 0 || keys[slot]! == pk then
+        keys := keys.set! slot pk
+        vals := vals.set! slot (some (d, kd, sym, sym.length))
+        break
   (keys, vals)
 
 /-- **A codec compiled once**: its symbols indexed for reading, its units' symbols for writing. The indexes are
@@ -2274,15 +2272,22 @@ def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (m
         if symLen ≤ 8 && c.shortKeys.size == 512 then
           let pk : UInt64 :=
             if h1 : symLen = 1 then
-              let ch := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
-              if ch == 47 || ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then 0
-              else ch.toUInt64
+              (t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)).toUInt64
             else if h2 : symLen = 2 then
               let c0 := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
               let c1 := t.getUTF8Byte ⟨symStart + 1⟩ (by change symStart + 1 < t.utf8ByteSize; omega)
-              if c0 == 32 || c0 == 94 || c0 == 42 || c0 == 40 || c0 == 41 || c0 == 9 || c0 == 10 || c0 == 13 ||
-                 c1 == 32 || c1 == 94 || c1 == 42 || c1 == 40 || c1 == 41 || c1 == 9 || c1 == 10 || c1 == 13 then 0
-              else c0.toUInt64 ||| (c1.toUInt64 <<< 8)
+              c0.toUInt64 ||| (c1.toUInt64 <<< 8)
+            else if h3 : symLen = 3 then
+              let c0 := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
+              let c1 := t.getUTF8Byte ⟨symStart + 1⟩ (by change symStart + 1 < t.utf8ByteSize; omega)
+              let c2 := t.getUTF8Byte ⟨symStart + 2⟩ (by change symStart + 2 < t.utf8ByteSize; omega)
+              c0.toUInt64 ||| (c1.toUInt64 <<< 8) ||| (c2.toUInt64 <<< 16)
+            else if h4 : symLen = 4 then
+              let c0 := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
+              let c1 := t.getUTF8Byte ⟨symStart + 1⟩ (by change symStart + 1 < t.utf8ByteSize; omega)
+              let c2 := t.getUTF8Byte ⟨symStart + 2⟩ (by change symStart + 2 < t.utf8ByteSize; omega)
+              let c3 := t.getUTF8Byte ⟨symStart + 3⟩ (by change symStart + 3 < t.utf8ByteSize; omega)
+              c0.toUInt64 ||| (c1.toUInt64 <<< 8) ||| (c2.toUInt64 <<< 16) ||| (c3.toUInt64 <<< 24)
             else packRawSymRange t symStart len 0 0
           if pk != 0 then
             match lookupShortSym c.shortKeys c.shortVals pk with
@@ -2430,11 +2435,24 @@ def Compiled.encode (c : @& Compiled) (x : @& Quantity k κ) : Except WriteReaso
     let kd := x.kind
     let h : UInt64 := match kd with | none => d.hash | some s => mixHash d.hash (hash s)
     let pk := if h == 0 then 1 else h
-    let s0 := ((pk ^^^ (pk >>> 16)) &&& 255).toNat
+    let s0 := ((pk * 0x9e3779b97f4a7c15) >>> 56).toNat
     let slot :=
       if h0 : s0 < c.fastBaseKeys.size then
-        if c.fastBaseKeys[s0] == pk then s0
-        else (s0 + 1) &&& 255
+        let k0 := c.fastBaseKeys[s0]
+        if k0 == pk || k0 == 0 then s0
+        else
+          let s1 := (s0 + 1) &&& 255
+          if h1 : s1 < c.fastBaseKeys.size then
+            let k1 := c.fastBaseKeys[s1]
+            if k1 == pk || k1 == 0 then s1
+            else
+              let s2 := (s0 + 2) &&& 255
+              if h2 : s2 < c.fastBaseKeys.size then
+                let k2 := c.fastBaseKeys[s2]
+                if k2 == pk || k2 == 0 then s2
+                else (s0 + 3) &&& 255
+              else s0
+          else s0
       else s0
     if hfk : slot < c.fastBaseKeys.size then
       if c.fastBaseKeys[slot] == pk then
