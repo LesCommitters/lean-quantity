@@ -41,22 +41,42 @@ theorem entriesHash_pair (p q : String × Int) :
     entriesHash [p, q] = entriesHash [p] ^^^ entriesHash [q] := by
   simp only [entriesHash, UInt64.xor_zero]
 
-/-- **A dimension**: a canonical exponent map, with its hash cached (a function of its entries: `hash_eq`), so two
-different dimensions are told apart in one comparison. -/
+/-- Order-independent XOR-sum hash of the inverted entry list `(s, -e)`: cached on `Dimension` so
+`Dimension.div` and `Dimension.inv` compute hashes in a single XOR with zero `String.hash` / `Int.hash`. -/
+def entriesHashInv : List (String × Int) → UInt64
+  | [] => 0
+  | (s, e) :: rest => mixHash (hash s) (hash (-e)) ^^^ entriesHashInv rest
+
+theorem entriesHashInv_pair (p q : String × Int) :
+    entriesHashInv [p, q] = entriesHashInv [p] ^^^ entriesHashInv [q] := by
+  simp only [entriesHashInv, UInt64.xor_zero]
+
+theorem entriesHash_neg_singleton (s : String) (e : Int) :
+    entriesHash [(s, -e)] = entriesHashInv [(s, e)] := by
+  simp only [entriesHash, entriesHashInv, UInt64.xor_zero]
+
+theorem entriesHashInv_neg_singleton (s : String) (e : Int) :
+    entriesHashInv [(s, -e)] = entriesHash [(s, e)] := by
+  simp only [entriesHash, entriesHashInv, Int.neg_neg, UInt64.xor_zero]
+
+/-- **A dimension**: a canonical exponent map, with its hash and inverse hash cached (functions of its entries), so two
+different dimensions are told apart in one comparison and `mul`/`div`/`inv` never rehash strings. -/
 structure Dimension where
   entries : List (String × Int)
   canon : Canon entries
   hash : UInt64 := entriesHash entries
   hash_eq : hash = entriesHash entries := by rfl
+  invHash : UInt64 := entriesHashInv entries
+  invHash_eq : invHash = entriesHashInv entries := by rfl
 
 /-- The dimension of a canonical list (its hash computed once, here). -/
 @[inline] def Dimension.ofCanon (l : List (String × Int)) (h : Canon l) : Dimension := { entries := l, canon := h }
 
-/-- **Two dimensions are equal when their entries are** (the hash and the proof follow). -/
+/-- **Two dimensions are equal when their entries are** (the hashes and proofs follow). -/
 theorem Dimension.eq_of_entries {a b : Dimension} (h : a.entries = b.entries) : a = b := by
   cases a with
-  | mk ea ca ha hea => cases b with
-    | mk eb cb hb heb => simp only at h; subst h; subst hea; subst heb; rfl
+  | mk ea ca ha hea hia heia => cases b with
+    | mk eb cb hb heb hib heib => simp only at h; subst h; subst hea; subst heb; subst heia; subst heib; rfl
 
 /-- Fast dimension equality: pointer check → cached hash check → 1-entry fast path → full structural fallback. -/
 @[inline] def Dimension.fastEq (a b : @& Dimension) : Bool :=
@@ -331,28 +351,32 @@ private theorem strLtFast_eq (a b : String) : strLtFast a b = decide (a < b) := 
 Fast O(1) XOR-hash + 1-byte ASCII path for disjoint single-entry dimensions (`m * s`, `kg * m`, etc.). -/
 def Dimension.mul (a b : @& Dimension) : Dimension :=
   match a, b with
-  | ⟨[p], ha, hha, heha⟩, ⟨[q], hb, hhb, hehb⟩ =>
+  | ⟨[p], ha, hha, heha, hiha, heiha⟩, ⟨[q], hb, hhb, hehb, hihb, heihb⟩ =>
     if hpq : strLtFast p.1 q.1 = true then
       have hpq' : p.1 < q.1 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hpq)
       ⟨p :: [q],
        ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hpq'; cases hr), hb.1⟩,
         fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact ha.2 _ (List.mem_cons_self ..); exact hb.2 r hr)⟩,
        hha ^^^ hhb,
-       by rw [heha, hehb, entriesHash_pair]⟩
+       by rw [heha, hehb, entriesHash_pair],
+       hiha ^^^ hihb,
+       by rw [heiha, heihb, entriesHashInv_pair]⟩
     else if hqp : strLtFast q.1 p.1 = true then
       have hqp' : q.1 < p.1 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hqp)
       ⟨q :: [p],
        ⟨List.pairwise_cons.mpr ⟨fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hqp'; cases hr), ha.1⟩,
         fun r hr => (by rcases List.mem_cons.mp hr with rfl | hr; exact hb.2 _ (List.mem_cons_self ..); exact ha.2 r hr)⟩,
        hha ^^^ hhb,
-       by rw [heha, hehb, entriesHash_pair, UInt64.xor_comm]⟩
+       by rw [heha, hehb, entriesHash_pair, UInt64.xor_comm],
+       hiha ^^^ hihb,
+       by rw [heiha, heihb, entriesHashInv_pair, UInt64.xor_comm]⟩
     else
       Dimension.ofCanon (merge [p] [q]) (merge_canon _ _ ha hb)
   | a, b => Dimension.ofCanon (merge a.entries b.entries) (merge_canon _ _ a.canon b.canon)
 
 theorem Dimension.exp_mul (a b : Dimension) (x : String) : (a.mul b).exp x = a.exp x + b.exp x := by
-  cases a with | mk ea ha hha heha =>
-  cases b with | mk eb hb hhb hehb =>
+  cases a with | mk ea ha hha heha hiha heiha =>
+  cases b with | mk eb hb hhb hehb hihb heihb =>
   cases ea with
   | nil => exact expOf_merge [] eb x
   | cons p ps =>
@@ -509,28 +533,30 @@ theorem Dimension.exp_zpow (a : Dimension) (n : Int) (x : String) : (a.zpow n).e
   · subst_vars; simp [Dimension.exp_one]
   · exact expOf_map_mul n _ x
 
-/-- A quotient (`Cents/Poste`), with zero-`inv` fast path and `a.hash` reuse for 1-entry dimensions (`L / T`, `m / s`, `km / h`). -/
+/-- A quotient (`Cents/Poste`), with zero-`inv`, zero-rehash 1-XOR fast path for 1-entry dimensions (`L / T`, `m / s`, `km / h`). -/
 def Dimension.div (a b : @& Dimension) : Dimension :=
   match a, b with
-  | ⟨[(k1, e1)], ha, hha, heha⟩, ⟨[(k2, e2)], hb, _, _⟩ =>
+  | ⟨[(k1, e1)], ha, hha, heha, hiha, heiha⟩, ⟨[(k2, e2)], hb, hhb, hehb, hihb, heihb⟩ =>
     if hlt : strLtFast k1 k2 = true then
       let hlt' : k1 < k2 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hlt)
       let he1 : e1 ≠ 0 := ha.2 (k1, e1) (by simp)
       let he2 : -e2 ≠ 0 := by have := hb.2 (k2, e2) (by simp); omega
-      let ne2 := -e2
-      ⟨[(k1, e1), (k2, ne2)],
+      ⟨[(k1, e1), (k2, -e2)],
        ⟨by simp [List.pairwise_cons, hlt'], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he1; simp only [List.mem_singleton] at hp; subst hp; exact he2⟩,
-       hha ^^^ mixHash (Hashable.hash k2) (Hashable.hash ne2),
-       by rw [heha, entriesHash_pair]; simp [entriesHash, UInt64.xor_zero]⟩
+       hha ^^^ hihb,
+       by rw [heha, heihb, entriesHash_pair, entriesHash_neg_singleton],
+       hiha ^^^ hhb,
+       by rw [heiha, hehb, entriesHashInv_pair, entriesHashInv_neg_singleton]⟩
     else if hgt : strLtFast k2 k1 = true then
       let hgt' : k2 < k1 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hgt)
       let he1 : e1 ≠ 0 := ha.2 (k1, e1) (by simp)
       let he2 : -e2 ≠ 0 := by have := hb.2 (k2, e2) (by simp); omega
-      let ne2 := -e2
-      ⟨[(k2, ne2), (k1, e1)],
+      ⟨[(k2, -e2), (k1, e1)],
        ⟨by simp [List.pairwise_cons, hgt'], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he2; simp only [List.mem_singleton] at hp; subst hp; exact he1⟩,
-       mixHash (Hashable.hash k2) (Hashable.hash ne2) ^^^ hha,
-       by rw [heha, entriesHash_pair]; simp [entriesHash, UInt64.xor_zero]⟩
+       hihb ^^^ hha,
+       by rw [heha, heihb, entriesHash_pair, entriesHash_neg_singleton],
+       hhb ^^^ hiha,
+       by rw [heiha, hehb, entriesHashInv_pair, entriesHashInv_neg_singleton]⟩
     else
       if hz : e1 - e2 = 0 then Dimension.one
       else Dimension.ofCanon [(k1, e1 - e2)] ⟨List.pairwise_singleton _ _, by simp [hz]⟩
@@ -539,7 +565,7 @@ def Dimension.div (a b : @& Dimension) : Dimension :=
 theorem Dimension.exp_div (a b : Dimension) (x : String) : (a.div b).exp x = a.exp x - b.exp x := by
   unfold Dimension.div
   split
-  · rename_i k1 e1 _ _ _ k2 e2 _ _ _
+  · rename_i k1 e1 _ _ _ _ _ k2 e2 _ _ _ _ _
     split
     · rename_i hlt
       have hne : k1 ≠ k2 := fun h => by
