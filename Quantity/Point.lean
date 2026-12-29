@@ -81,12 +81,12 @@ theorem lowest_le (p : Point k) {l : Quantity k} (h : p.scale.lowest = some l) :
 def amount (p : Point k) : Outcome Decimal := (p.offset.convert p.scale.unit).map (·.amount)
 
 /-- O(1) pointer-fast same-origin check for `Point.difference`. -/
-def sameOriginFast (s1 s2 : @& Scale k) : Bool :=
+@[inline] def sameOriginFast (s1 s2 : @& Scale k) : Bool :=
   withPtrEq s1 s2 (fun _ => decide (s1.origin.equiv s2.origin)) (by
     intro h; subst h; simp [Quantity.equiv])
 
 /-- **The difference of two points**: a quantity, whatever their scales. -/
-def difference (p q : Point k) : Quantity k :=
+def difference (p q : @& Point k) : Quantity k :=
   if sameOriginFast p.scale q.scale then p.offset - q.offset
   else (p.offset - q.offset) + (p.scale.origin - q.scale.origin)
 

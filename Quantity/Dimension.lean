@@ -509,19 +509,21 @@ theorem Dimension.exp_zpow (a : Dimension) (n : Int) (x : String) : (a.zpow n).e
   · subst_vars; simp [Dimension.exp_one]
   · exact expOf_map_mul n _ x
 
-/-- A quotient (`Cents/Poste`), with zero-`inv` fast path for 1-entry dimensions (`L / T`, `m / s`, `km / h`). -/
-def Dimension.div (a b : Dimension) : Dimension :=
-  match ha : a.entries, hb : b.entries with
-  | [(k1, e1)], [(k2, e2)] =>
+/-- A quotient (`Cents/Poste`), with zero-`inv` fast path and `a.hash` reuse for 1-entry dimensions (`L / T`, `m / s`, `km / h`). -/
+def Dimension.div (a b : @& Dimension) : Dimension :=
+  match a, b with
+  | ⟨[(k1, e1)], ha, hha, heha⟩, ⟨[(k2, e2)], hb, _, _⟩ =>
     if h12 : k1 = k2 then
       if hz : e1 - e2 = 0 then Dimension.one
       else Dimension.ofCanon [(k1, e1 - e2)] ⟨List.pairwise_singleton _ _, by simp [hz]⟩
     else if hlt : strLtFast k1 k2 = true then
       let hlt' : k1 < k2 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hlt)
-      let he1 : e1 ≠ 0 := a.canon.2 (k1, e1) (by simp [ha])
-      let he2 : -e2 ≠ 0 := by have := b.canon.2 (k2, e2) (by simp [hb]); omega
-      Dimension.ofCanon [(k1, e1), (k2, -e2)]
-        ⟨by simp [List.pairwise_cons, hlt'], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he1; simp only [List.mem_singleton] at hp; subst hp; exact he2⟩
+      let he1 : e1 ≠ 0 := ha.2 (k1, e1) (by simp)
+      let he2 : -e2 ≠ 0 := by have := hb.2 (k2, e2) (by simp); omega
+      ⟨[(k1, e1), (k2, -e2)],
+       ⟨by simp [List.pairwise_cons, hlt'], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he1; simp only [List.mem_singleton] at hp; subst hp; exact he2⟩,
+       hha ^^^ entriesHash [(k2, -e2)],
+       by rw [heha, entriesHash_pair]⟩
     else
       let hgt : k2 < k1 := by
         have hnot : ¬ (k1 < k2) := fun h => hlt (by rw [strLtFast_eq]; exact decide_eq_true h)
@@ -529,27 +531,29 @@ def Dimension.div (a b : Dimension) : Dimension :=
         · exact absurd h hnot
         · exact absurd h h12
         · exact h
-      let he1 : e1 ≠ 0 := a.canon.2 (k1, e1) (by simp [ha])
-      let he2 : -e2 ≠ 0 := by have := b.canon.2 (k2, e2) (by simp [hb]); omega
-      Dimension.ofCanon [(k2, -e2), (k1, e1)]
-        ⟨by simp [List.pairwise_cons, hgt], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he2; simp only [List.mem_singleton] at hp; subst hp; exact he1⟩
-  | _, _ => a.mul b.inv
+      let he1 : e1 ≠ 0 := ha.2 (k1, e1) (by simp)
+      let he2 : -e2 ≠ 0 := by have := hb.2 (k2, e2) (by simp); omega
+      ⟨[(k2, -e2), (k1, e1)],
+       ⟨by simp [List.pairwise_cons, hgt], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he2; simp only [List.mem_singleton] at hp; subst hp; exact he1⟩,
+       entriesHash [(k2, -e2)] ^^^ hha,
+       by rw [heha, entriesHash_pair]⟩
+  | a, b => a.mul b.inv
 
 theorem Dimension.exp_div (a b : Dimension) (x : String) : (a.div b).exp x = a.exp x - b.exp x := by
   unfold Dimension.div
   split
-  · rename_i k1 e1 k2 e2 ha hb
+  · rename_i k1 e1 _ _ _ k2 e2 _ _ _
     split
     · rename_i h12; subst h12
       split
       · rename_i hz
-        simp only [Dimension.exp, Dimension.one, Dimension.ofCanon, ha, hb, expOf]
+        simp only [Dimension.exp, Dimension.one, Dimension.ofCanon, expOf]
         split <;> omega
-      · simp only [Dimension.exp, Dimension.ofCanon, ha, hb, expOf]
+      · simp only [Dimension.exp, Dimension.ofCanon, expOf]
         split <;> omega
     · rename_i h12
       split <;> (
-        simp only [Dimension.exp, Dimension.ofCanon, ha, hb, expOf]
+        simp only [Dimension.exp, expOf]
         by_cases hx1 : k1 = x <;> by_cases hx2 : k2 = x <;> simp_all <;> omega)
   · simp [Dimension.exp_mul, Dimension.exp_inv]; omega
 

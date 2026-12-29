@@ -799,7 +799,7 @@ theorem largestRemainder_within (size : Nat) (ws : List Nat) (i : Nat) (h : i < 
 /-- **Allocates** a whole number of quanta by integer ratios (largest remainder), in the common unit:
 `outOfDomain` unless the quantum is positive and divides the quantity, and when the ratios sum to zero (all-zero
 weights, or none, are an invalid parameter; a zero divisor is a quantity). -/
-def allocate (x : Quantity k κ) (ratios : List Nat) (quantum : Quantity k κ) : Outcome (List (Quantity k κ)) :=
+def allocate (x : @& Quantity k κ) (ratios : @& List Nat) (quantum : @& Quantity k κ) : Outcome (List (Quantity k κ)) :=
   match x.allocateSmallMeta? quantum with
   | some (t, eq, u) =>
     if ratios.sum = 0 then .error .outOfDomain else

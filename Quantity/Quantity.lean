@@ -2110,7 +2110,7 @@ private theorem value_addSmallCore (u : QUnit k)
       (fun h hmod => hnt (by omega) (by omega))
 
 /-- **Difference**, exact, in the common unit (single-alloc unboxed `mkSmall` + `QUnit'.pow10` fast path). -/
-@[no_expose] def sub (x y : Quantity k κ) : Quantity k κ :=
+@[no_expose] def sub (x y : @& Quantity k κ) : Quantity k κ :=
   match x, y with
   | .mkSmall ux mx ex hdx h1 hz1 hnt1, .mkSmall uy my ey _ h2 hz2 hnt2 =>
     have hneg : (-my).toInt = -my.toInt := by
@@ -2594,15 +2594,32 @@ private theorem splitSmallDen64Loop_spec (D : Nat) (d mul shift : UInt64) (fuel 
             by rw [hu.1]; exact hd0, by rw [hu.1]; exact Nat.le_refl _,
             by rw [hu.2.1]; omega, by rw [hu.2.2]; omega⟩
 
-private def splitSmallDen64 (d : UInt64) : UInt64 := splitSmallDen64Loop d 1 0 10
+private def splitSmallDen64 (d : UInt64) : UInt64 :=
+  match d with
+  | 1 => 16385
+  | 2 => 82945
+  | 3 => 16387
+  | 4 => 411649
+  | 5 => 33793
+  | 6 => 82947
+  | 7 => 16391
+  | 8 => 2051073
+  | 9 => 16393
+  | 10 => 17409
+  | _ => splitSmallDen64Loop d 1 0 10
+
+private theorem splitSmallDen64_eq (d : UInt64) : splitSmallDen64 d = splitSmallDen64Loop d 1 0 10 := by
+  unfold splitSmallDen64
+  split <;> rfl
 
 private theorem splitSmallDen64_spec (d : UInt64) (hd0 : 0 < d.toNat) (hd : d.toNat ≤ 1000) :
     let p := splitSmallDen64 d
     let rem := (p % 1024).toNat
     let sh := ((p / 1024) % 16).toNat
     let ml := (p / 16384).toNat
-    d.toNat * ml = 10 ^ sh * rem ∧ 0 < rem ∧ rem ≤ d.toNat ∧ sh ≤ 10 ∧ ml ≤ 9765625 :=
-  splitSmallDen64Loop_spec d.toNat d 1 0 10 hd0 hd (by decide) (by decide) (by simp)
+    d.toNat * ml = 10 ^ sh * rem ∧ 0 < rem ∧ rem ≤ d.toNat ∧ sh ≤ 10 ∧ ml ≤ 9765625 := by
+  rw [splitSmallDen64_eq]
+  exact splitSmallDen64Loop_spec d.toNat d 1 0 10 hd0 hd (by decide) (by decide) (by simp)
 
 private theorem int64_val_zero_iff (m : Int64) (e : Int32) :
     (m.toInt : Rat) * (10 : Rat) ^ e.toInt = 0 ↔ m = Decimal.i64Zero := by
@@ -2618,7 +2635,7 @@ private theorem int64_val_zero_iff (m : Int64) (e : Int32) :
 /-- **Exact quotient**: dimensions divide, units divide, and the quotient of the amounts is split by `split` into a decimal
 amount and a factor of the unit, from its value alone: `1 km ÷ 4 h` is `0.25 km/h`, `1 km ÷ 3 min` is `1 km/min×1/3`
 (exactly `20 km/h`). Only a zero divisor has no quotient (`divide_divisionByZero`, `divide_ok`). -/
-@[no_expose] def divide (x : Quantity a κ₁) (y : Quantity b κ₂) : Outcome (Quantity (a.div b)) :=
+@[no_expose] def divide (x : @& Quantity a κ₁) (y : @& Quantity b κ₂) : Outcome (Quantity (a.div b)) :=
   match x, y with
   | .mkSmall ux mx ex hdx _ _ _, .mkSmall uy my ey hdy _ _ _ =>
     if my = Decimal.i64Zero then .error .divisionByZero
