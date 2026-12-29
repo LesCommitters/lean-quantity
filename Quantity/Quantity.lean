@@ -1658,7 +1658,7 @@ private theorem i32Pos9_eq : i32Pos9.toInt = 9 := by decide
 
 /-- Unboxed `Int64` metadata extractor for `Quantity.allocate` when `x` and `quantum` are `.mkSmall` in matching
 decimal units (`ux.pow10 = uq.pow10 ≠ notPow10`) with power-of-10 quantum (`mq = 1`) and `0 ≤ ex - eq ≤ 9`. -/
-@[no_expose] def allocateSmallMeta? (x quantum : Quantity k κ) : Option (Int64 × Int32 × QUnit k) :=
+@[no_expose] def allocateSmallMeta? (x quantum : @& Quantity k κ) : Option (Int64 × Int32 × QUnit k) :=
   match x, quantum with
   | .mkSmall ux mx ex _ _ _ _, .mkSmall uq mq eq hdq _ _ _ =>
     if ux.pow10 != notPow10 && ux.pow10 == uq.pow10 && mq == i64One then

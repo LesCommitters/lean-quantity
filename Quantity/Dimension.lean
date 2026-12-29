@@ -513,30 +513,27 @@ theorem Dimension.exp_zpow (a : Dimension) (n : Int) (x : String) : (a.zpow n).e
 def Dimension.div (a b : @& Dimension) : Dimension :=
   match a, b with
   | ⟨[(k1, e1)], ha, hha, heha⟩, ⟨[(k2, e2)], hb, _, _⟩ =>
-    if h12 : k1 = k2 then
-      if hz : e1 - e2 = 0 then Dimension.one
-      else Dimension.ofCanon [(k1, e1 - e2)] ⟨List.pairwise_singleton _ _, by simp [hz]⟩
-    else if hlt : strLtFast k1 k2 = true then
+    if hlt : strLtFast k1 k2 = true then
       let hlt' : k1 < k2 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hlt)
       let he1 : e1 ≠ 0 := ha.2 (k1, e1) (by simp)
       let he2 : -e2 ≠ 0 := by have := hb.2 (k2, e2) (by simp); omega
-      ⟨[(k1, e1), (k2, -e2)],
+      let ne2 := -e2
+      ⟨[(k1, e1), (k2, ne2)],
        ⟨by simp [List.pairwise_cons, hlt'], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he1; simp only [List.mem_singleton] at hp; subst hp; exact he2⟩,
-       hha ^^^ entriesHash [(k2, -e2)],
-       by rw [heha, entriesHash_pair]⟩
-    else
-      let hgt : k2 < k1 := by
-        have hnot : ¬ (k1 < k2) := fun h => hlt (by rw [strLtFast_eq]; exact decide_eq_true h)
-        rcases str_trichotomy k1 k2 with h | h | h
-        · exact absurd h hnot
-        · exact absurd h h12
-        · exact h
+       hha ^^^ mixHash (Hashable.hash k2) (Hashable.hash ne2),
+       by rw [heha, entriesHash_pair]; simp [entriesHash, UInt64.xor_zero]⟩
+    else if hgt : strLtFast k2 k1 = true then
+      let hgt' : k2 < k1 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hgt)
       let he1 : e1 ≠ 0 := ha.2 (k1, e1) (by simp)
       let he2 : -e2 ≠ 0 := by have := hb.2 (k2, e2) (by simp); omega
-      ⟨[(k2, -e2), (k1, e1)],
-       ⟨by simp [List.pairwise_cons, hgt], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he2; simp only [List.mem_singleton] at hp; subst hp; exact he1⟩,
-       entriesHash [(k2, -e2)] ^^^ hha,
-       by rw [heha, entriesHash_pair]⟩
+      let ne2 := -e2
+      ⟨[(k2, ne2), (k1, e1)],
+       ⟨by simp [List.pairwise_cons, hgt'], by intro p hp; rcases List.mem_cons.mp hp with rfl | hp; exact he2; simp only [List.mem_singleton] at hp; subst hp; exact he1⟩,
+       mixHash (Hashable.hash k2) (Hashable.hash ne2) ^^^ hha,
+       by rw [heha, entriesHash_pair]; simp [entriesHash, UInt64.xor_zero]⟩
+    else
+      if hz : e1 - e2 = 0 then Dimension.one
+      else Dimension.ofCanon [(k1, e1 - e2)] ⟨List.pairwise_singleton _ _, by simp [hz]⟩
   | a, b => a.mul b.inv
 
 theorem Dimension.exp_div (a b : Dimension) (x : String) : (a.div b).exp x = a.exp x - b.exp x := by
@@ -544,17 +541,34 @@ theorem Dimension.exp_div (a b : Dimension) (x : String) : (a.div b).exp x = a.e
   split
   · rename_i k1 e1 _ _ _ k2 e2 _ _ _
     split
-    · rename_i h12; subst h12
-      split
-      · rename_i hz
-        simp only [Dimension.exp, Dimension.one, Dimension.ofCanon, expOf]
-        split <;> omega
-      · simp only [Dimension.exp, Dimension.ofCanon, expOf]
-        split <;> omega
-    · rename_i h12
-      split <;> (
+    · rename_i hlt
+      have hne : k1 ≠ k2 := fun h => by
+        have hlt' : k1 < k2 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hlt)
+        subst h; simp at hlt'
+      simp only [Dimension.exp, expOf]
+      by_cases hx1 : k1 = x <;> by_cases hx2 : k2 = x <;> simp_all <;> omega
+    · split
+      · rename_i _ hgt
+        have hne : k1 ≠ k2 := fun h => by
+          have hgt' : k2 < k1 := of_decide_eq_true (by rw [← strLtFast_eq]; exact hgt)
+          subst h; simp at hgt'
         simp only [Dimension.exp, expOf]
-        by_cases hx1 : k1 = x <;> by_cases hx2 : k2 = x <;> simp_all <;> omega)
+        by_cases hx1 : k1 = x <;> by_cases hx2 : k2 = x <;> simp_all <;> omega
+      · rename_i hlt hgt
+        have h12 : k1 = k2 := by
+          have hn1 : ¬ (k1 < k2) := fun h => hlt (by rw [strLtFast_eq]; exact decide_eq_true h)
+          have hn2 : ¬ (k2 < k1) := fun h => hgt (by rw [strLtFast_eq]; exact decide_eq_true h)
+          rcases str_trichotomy k1 k2 with h | h | h
+          · exact absurd h hn1
+          · exact h
+          · exact absurd h hn2
+        subst h12
+        split
+        · rename_i hz
+          simp only [Dimension.exp, Dimension.one, Dimension.ofCanon, expOf]
+          split <;> omega
+        · simp only [Dimension.exp, Dimension.ofCanon, expOf]
+          split <;> omega
   · simp [Dimension.exp_mul, Dimension.exp_inv]; omega
 
 /-- **Cancellation**: `Poste · Cents/Poste = Cents` (the case the user's design is for). -/
