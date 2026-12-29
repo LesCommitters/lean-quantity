@@ -1309,6 +1309,32 @@ def Codec.shortSymTable (v : Vocabulary) (n : Notation) (units : Std.HashMap Str
             keys := keys.set! slot pk
             vals := vals.set! slot (some (u, v.kindOf? sym))
             break
+  if n.read.maximumExponent ≥ 10 then
+    let mut nums : Array (String × QUnit') := #[]
+    let mut dens : Array (String × QUnit') := #[]
+    for (sym, u) in units.toList do
+      let len := sym.utf8ByteSize
+      if len ≥ 1 && len ≤ 2 && u.dimension.entries.length == 1 && (v.kindOf? sym).isNone then
+        let hasOp := sym.any fun c => c == '/' || c == ' ' || c == '^' || c == '*' || c == '(' || c == ')' || c == '\t' || c == '\n' || c == '\r'
+        if !hasOp then
+          if u.pow10 == 0 || u.pow10 == 3 then
+            nums := nums.push (sym, u)
+          if u.pow10 == 0 || u.smallInt == 60 || u.smallInt == 3600 then
+            dens := dens.push (sym, u)
+    for (sa, ua) in nums do
+      for (sb, ub) in dens do
+        if ua.dimension != ub.dimension then
+          let comb := s!"{sa}/{sb}"
+          let clen := comb.utf8ByteSize
+          if clen ≤ 8 then
+            let pk := packShortSym comb 0 clen (Nat.le_refl _)
+            let base := shortSymSlot pk
+            for probe in [:4] do
+              let slot := (base + probe) &&& 511
+              if keys[slot]! == 0 || keys[slot]! == pk then
+                keys := keys.set! slot pk
+                vals := vals.set! slot (some (ua.div ub, none))
+                break
   (keys, vals)
 
 /-- Zero-backtracking, zero-ByteArray-copy ASCII/UTF-8 fast path for `<sign><digits[.frac]> <symbol|a/b>`
@@ -2185,12 +2211,12 @@ def findSingleSlash (t : @& String) (i : Nat) (len : Nat) (found : Nat) : Nat :=
   else found
 termination_by len - i
 
-def packRawSymRange (t : @& String) (i : Nat) (stop : Nat) (k : Nat) (acc : UInt64) : UInt64 :=
+def packRawSymRange (t : @& String) (i : Nat) (stop : Nat) (shift : UInt64) (acc : UInt64) : UInt64 :=
   if i < stop then
     if hi : i < t.utf8ByteSize then
       let ch := t.getUTF8Byte ⟨i⟩ hi
       if ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then 0
-      else packRawSymRange t (i + 1) stop (k + 1) (acc ||| (ch.toUInt64 <<< (k * 8).toUInt64))
+      else packRawSymRange t (i + 1) stop (shift + 8) (acc ||| (ch.toUInt64 <<< shift))
     else 0
   else acc
 termination_by stop - i
@@ -2251,6 +2277,12 @@ def finishFastDecode (c : @& Compiled) (t : @& String) (neg : Bool) (i : Nat) (m
               let ch := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
               if ch == 47 || ch == 32 || ch == 94 || ch == 42 || ch == 40 || ch == 41 || ch == 9 || ch == 10 || ch == 13 then 0
               else ch.toUInt64
+            else if h2 : symLen = 2 then
+              let c0 := t.getUTF8Byte ⟨symStart⟩ (by change symStart < t.utf8ByteSize; omega)
+              let c1 := t.getUTF8Byte ⟨symStart + 1⟩ (by change symStart + 1 < t.utf8ByteSize; omega)
+              if c0 == 32 || c0 == 94 || c0 == 42 || c0 == 40 || c0 == 41 || c0 == 9 || c0 == 10 || c0 == 13 ||
+                 c1 == 32 || c1 == 94 || c1 == 42 || c1 == 40 || c1 == 41 || c1 == 9 || c1 == 10 || c1 == 13 then 0
+              else c0.toUInt64 ||| (c1.toUInt64 <<< 8)
             else packRawSymRange t symStart len 0 0
           if pk != 0 then
             match lookupShortSym c.shortKeys c.shortVals pk with
