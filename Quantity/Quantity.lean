@@ -3068,7 +3068,30 @@ private def strip25Rem (d : UInt64) (fuel : Nat) : UInt64 :=
 private def u64Thousand : UInt64 := 1000
 private theorem u64Thousand_eq : u64Thousand.toNat = 1000 := by decide
 
-@[no_expose] def ratio (x y : Quantity k κ) : Outcome Decimal :=
+private def decimalOfSmallFast (m : Int64) (e : Int32) : Decimal :=
+  if hm : m = Decimal.i64Zero then
+    (0 : Decimal)
+  else if hok : smallNegMLim64 ≤ m ∧ m ≤ smallMLim64 ∧ smallNegELim32 ≤ e ∧ e ≤ smallELim32 then
+    if hnt : Decimal.notDiv10 m = true then
+      Decimal.small m e
+        ⟨Int64.le_iff_toInt_le.mp hok.1, Int64.le_iff_toInt_le.mp hok.2.1,
+         Int32.le_iff_toInt_le.mp hok.2.2.1, Int32.le_iff_toInt_le.mp hok.2.2.2⟩
+        (fun h0 => absurd h0 hm)
+        (fun _ => Decimal.notDiv10_spec hnt hok.1)
+    else Decimal.make m.toInt e.toInt
+  else Decimal.make m.toInt e.toInt
+
+private theorem decimalOfSmallFast_val (m : Int64) (e : Int32) :
+    (decimalOfSmallFast m e).val = (m.toInt : Rat) * (10 : Rat) ^ e.toInt := by
+  unfold decimalOfSmallFast; split
+  · rename_i hm; subst hm; simp [Decimal.val_zero, Decimal.i64Zero_eq]
+  · split
+    · split
+      · rfl
+      · exact Decimal.val_make ..
+    · exact Decimal.val_make ..
+
+@[no_expose] def ratio (x y : @& Quantity k κ) : Outcome Decimal :=
   match x, y with
   | .mkSmall ux mx ex _ _ _ _, .mkSmall uy my ey _ _ _ _ =>
     if my = Decimal.i64Zero then .error .divisionByZero
@@ -3078,25 +3101,26 @@ private theorem u64Thousand_eq : u64Thousand.toNat = 1000 := by decide
         divMinE32 ≤ ex ∧ ex ≤ divMaxE32 ∧
         divMinE32 ≤ ey ∧ ey ≤ divMaxE32 then
       let myAbs : UInt64 := absInt64ToUInt64 my
-      let rem0 : UInt64 := strip25Rem myAbs 28
       let mxAbs : UInt64 := absInt64ToUInt64 mx
-      if rem0 ≠ 1 && mxAbs % rem0 != 0 then
-        .error .nonTerminating
-      else if myAbs ≤ u64Thousand then
+      if myAbs ≤ u64Thousand then
         let p : UInt64 := splitSmallDen64 myAbs
         let rem : UInt64 := p % 1024
-        let shift : UInt64 := (p / 1024) % 16
-        let mul : UInt64 := p / 16384
-        let mxS : Int64 := if my < Decimal.i64Zero then -mx else mx
-        let mx' : Int64 := divIfNe1I64 mxS rem
-        let num' : Int64 := mx' * mul.toInt64
-        let ne : Int := ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)
         if rem == 1 || mxAbs % rem == 0 then
-          .ok (Decimal.make num'.toInt ne)
+          let shift : UInt64 := (p / 1024) % 16
+          let mul : UInt64 := p / 16384
+          let mxS : Int64 := if my < Decimal.i64Zero then -mx else mx
+          let mx' : Int64 := divIfNe1I64 mxS rem
+          let num' : Int64 := mx' * mul.toInt64
+          let ne32 : Int32 := ex - ey + (ux.pow10.toInt32 - uy.pow10.toInt32) - shift.toUInt32.toInt32
+          .ok (decimalOfSmallFast num' ne32)
         else
           .error .nonTerminating
       else
-        Decimal.ofRat (x.value / y.value)
+        let rem0 : UInt64 := strip25Rem myAbs 28
+        if rem0 ≠ 1 && mxAbs % rem0 != 0 then
+          .error .nonTerminating
+        else
+          Decimal.ofRat (x.value / y.value)
     else
       Decimal.ofRat (x.value / y.value)
   | _, _ =>
@@ -3114,130 +3138,147 @@ theorem ratio_value {x y : Quantity k κ} {r} (h : ratio x y = .ok r) : r.val * 
       split at h
       · rename_i hcond
         split at h
-        · cases h
+        · rename_i hle1000
+          have hux := ux.pow10_spec hcond.1
+          have huy := uy.pow10_spec hcond.2.1
+          have hmx1 : -(200000000 : Int) ≤ mx.toInt := by have := Int64.le_iff_toInt_le.mp hcond.2.2.1; rw [divMinM64_eq] at this; exact this
+          have hmx2 : mx.toInt ≤ 200000000 := by have := Int64.le_iff_toInt_le.mp hcond.2.2.2.1; rw [divMaxM64_eq] at this; exact this
+          have hmy1 : -(200000000 : Int) ≤ my.toInt := by have := Int64.le_iff_toInt_le.mp hcond.2.2.2.2.1; rw [divMinM64_eq] at this; exact this
+          have hmy2 : my.toInt ≤ 200000000 := by have := Int64.le_iff_toInt_le.mp hcond.2.2.2.2.2.1; rw [divMaxM64_eq] at this; exact this
+          have hex1 : -(500000000 : Int) ≤ ex.toInt := by have := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.2.2.1; rw [divMinE32_eq] at this; exact this
+          have hex2 : ex.toInt ≤ 500000000 := by have := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.2.2.2.1; rw [divMaxE32_eq] at this; exact this
+          have hey1 : -(500000000 : Int) ≤ ey.toInt := by have := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.2.2.2.2.1; rw [divMinE32_eq] at this; exact this
+          have hey2 : ey.toInt ≤ 500000000 := by have := Int32.le_iff_toInt_le.mp hcond.2.2.2.2.2.2.2.2.2; rw [divMaxE32_eq] at this; exact this
+          have hmy_ne0 : my.toInt ≠ 0 := fun hz => hmy0 (Int64.toInt_inj.mp (by rw [hz, Decimal.i64Zero_eq]; decide))
+          have hmyAbs : (absInt64ToUInt64 my).toNat = my.toInt.natAbs := absInt64ToUInt64_toNat my (by omega)
+          have hmxAbs : (absInt64ToUInt64 mx).toNat = mx.toInt.natAbs := absInt64ToUInt64_toNat mx (by omega)
+          have hle1000' : (absInt64ToUInt64 my).toNat ≤ 1000 := by
+            have := UInt64.le_iff_toNat_le.mp hle1000; rw [u64Thousand_eq] at this; exact this
+          let p := splitSmallDen64 (absInt64ToUInt64 my)
+          let rem := p % 1024
+          let shift := (p / 1024) % 16
+          let mul := p / 16384
+          have hsd : (absInt64ToUInt64 my).toNat * mul.toNat = 10 ^ shift.toNat * rem.toNat ∧
+              0 < rem.toNat ∧ rem.toNat ≤ (absInt64ToUInt64 my).toNat ∧ shift.toNat ≤ 10 ∧ mul.toNat ≤ 9765625 :=
+            splitSmallDen64_spec (absInt64ToUInt64 my) (by omega) (by omega)
+          obtain ⟨hpow_eq, hrem_pos, hrem_le, hsh_le, hmul_le⟩ := hsd
+          split at h
+          · rename_i hdiv_cond
+            simp only [Except.ok.injEq] at h; subst h
+            let mxS : Int64 := if my < Decimal.i64Zero then -mx else mx
+            have hmxS_eq : mxS.toInt * (absInt64ToUInt64 my).toNat = mx.toInt * my.toInt ∧
+                -200000000 ≤ mxS.toInt ∧ mxS.toInt ≤ 200000000 ∧ mxS.toInt.natAbs = mx.toInt.natAbs := by
+              dsimp only [mxS]; split
+              · rename_i hlt
+                have hlt0 : my.toInt < 0 := Int64.lt_iff_toInt_lt.mp hlt
+                have hnm : (-mx).toInt = -mx.toInt := by rw [Int64.toInt_neg]; exact bmod64_eq (by omega) (by omega)
+                have hmya : ((absInt64ToUInt64 my).toNat : Int) = -my.toInt := by omega
+                rw [hnm, hmya]; refine ⟨by grind, by omega, by omega, by omega⟩
+              · rename_i hge
+                have hge0 : 0 ≤ my.toInt := by
+                  have := mt Int64.lt_iff_toInt_lt.mpr hge; rw [Decimal.i64Zero_eq, Int64.toInt_zero] at this; omega
+                have hmya : ((absInt64ToUInt64 my).toNat : Int) = my.toInt := by omega
+                rw [hmya]; refine ⟨by grind, by omega, by omega, by omega⟩
+            have hdvd : rem.toNat ∣ mxS.toInt.natAbs := by
+              simp only [Bool.or_eq_true, beq_iff_eq] at hdiv_cond
+              rcases hdiv_cond with h1 | hmod
+              · have : rem.toNat = 1 := by dsimp only [rem, p]; rw [h1]; decide
+                rw [this]; exact Nat.one_dvd _
+              · have hmod' : (absInt64ToUInt64 mx % rem).toNat = 0 := by
+                  dsimp only [rem, p]; rw [hmod]; decide
+                rw [UInt64.toNat_mod, hmxAbs, ← hmxS_eq.2.2.2] at hmod'
+                exact Nat.dvd_of_mod_eq_zero hmod'
+            have hmx'_div : (divIfNe1I64 mxS rem).toInt * (rem.toNat : Int) = mxS.toInt ∧
+                -200000000 ≤ (divIfNe1I64 mxS rem).toInt ∧ (divIfNe1I64 mxS rem).toInt ≤ 200000000 := by
+              dsimp only [divIfNe1I64]; split
+              · rename_i hr1
+                have : rem.toNat = 1 := by rw [beq_iff_eq.mp hr1]; decide
+                rw [this]; omega
+              · have hr64 : rem.toInt64 = Int64.ofInt (rem.toNat : Int) := by
+                  apply Int64.toInt_inj.mp
+                  rw [uint64_toInt64_toInt rem (by omega), Int64.toInt_ofInt]
+                  exact (bmod64_eq (by omega) (by omega)).symm
+                rw [hr64]
+                exact int64_div_exact mxS rem.toNat hrem_pos (by omega) ⟨hmxS_eq.2.1, hmxS_eq.2.2.1⟩ hdvd
+            have hmul64 : mul.toInt64.toInt = (mul.toNat : Int) := uint64_toInt64_toInt mul (by omega)
+            have hprod_b := Decimal.mul_bound_2e9
+              (show -(2000000000 : Int) ≤ (divIfNe1I64 mxS rem).toInt ∧ (divIfNe1I64 mxS rem).toInt ≤ 2000000000 by omega)
+              (show -(2000000000 : Int) ≤ (mul.toNat : Int) ∧ (mul.toNat : Int) ≤ 2000000000 by omega)
+            have hnum : (divIfNe1I64 mxS rem * mul.toInt64).toInt = (divIfNe1I64 mxS rem).toInt * (mul.toNat : Int) := by
+              rw [Int64.toInt_mul, hmul64]; exact bmod64_eq (by omega) (by omega)
+            have hsh32 : shift.toUInt32.toInt32.toInt = (shift.toNat : Int) := uint64_toInt32_toInt shift (by omega)
+            have hux32 : ux.pow10.toInt32.toInt = ux.pow10.toInt := Int8.toInt_toInt32 ux.pow10
+            have huy32 : uy.pow10.toInt32.toInt = uy.pow10.toInt := Int8.toInt_toInt32 uy.pow10
+            have hdp32 : (ux.pow10.toInt32 - uy.pow10.toInt32).toInt = ux.pow10.toInt - uy.pow10.toInt := by
+              rw [Int32.toInt_sub, hux32, huy32]; exact bmod32_eq (by omega) (by omega)
+            have hde32 : (ex - ey).toInt = ex.toInt - ey.toInt := by
+              rw [Int32.toInt_sub]; exact bmod32_eq (by omega) (by omega)
+            have hsum32 : (ex - ey + (ux.pow10.toInt32 - uy.pow10.toInt32)).toInt =
+                ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) := by
+              rw [Int32.toInt_add, hde32, hdp32]; exact bmod32_eq (by omega) (by omega)
+            have hne32 : (ex - ey + (ux.pow10.toInt32 - uy.pow10.toInt32) - shift.toUInt32.toInt32).toInt =
+                ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int) := by
+              rw [Int32.toInt_sub, hsum32, hsh32]; exact bmod32_eq (by omega) (by omega)
+            rw [decimalOfSmallFast_val, hne32, hnum]
+            simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hux.1, huy.1]
+            have hpow_rat : ((absInt64ToUInt64 my).toNat : Rat) * (mul.toNat : Rat) = (10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat) := by
+              have h1 : (((absInt64ToUInt64 my).toNat * mul.toNat : Nat) : Rat) = ((10 ^ shift.toNat * rem.toNat : Nat) : Rat) := by exact_mod_cast hpow_eq
+              push_cast at h1; rw [← Rat.zpow_natCast] at h1; exact h1
+            have hmxS_rat : (mxS.toInt : Rat) * ((absInt64ToUInt64 my).toNat : Rat) = (mx.toInt : Rat) * (my.toInt : Rat) := by
+              exact_mod_cast hmxS_eq.1
+            have hmx'_rat : ((divIfNe1I64 mxS rem).toInt : Rat) * (rem.toNat : Rat) = (mxS.toInt : Rat) := by
+              exact_mod_cast hmx'_div.1
+            have h10e : (10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
+                (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt * (10 : Rat) ^ (shift.toNat : Int) =
+                (10 : Rat) ^ ex.toInt * (10 : Rat) ^ ux.pow10.toInt := by
+              rw [← ten_zpow_add, ← ten_zpow_add, ← ten_zpow_add, ← ten_zpow_add]; congr 1; omega
+            have hmya_ne : ((absInt64ToUInt64 my).toNat : Rat) ≠ 0 := by exact_mod_cast (show (absInt64ToUInt64 my).toNat ≠ 0 by omega)
+            have hrem_ne : (rem.toNat : Rat) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt hrem_pos)
+            have h10sh_ne : (10 : Rat) ^ (shift.toNat : Int) ≠ 0 := Rat.ne_of_gt (Rat.zpow_pos (by decide : (0 : Rat) < 10))
+            have hprod_rat : ((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat) =
+                (mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int) := by
+              have hmul1 : ((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat) *
+                  ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat) =
+                  (mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int) *
+                  ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat) := by
+                have h1 : ((divIfNe1I64 mxS rem).toInt : Rat) * (rem.toNat : Rat) = (mxS.toInt : Rat) := hmx'_rat
+                have h2 : (mxS.toInt : Rat) * ((absInt64ToUInt64 my).toNat : Rat) = (mx.toInt : Rat) * (my.toInt : Rat) := hmxS_rat
+                have h3 : ((absInt64ToUInt64 my).toNat : Rat) * (mul.toNat : Rat) = (10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat) := hpow_rat
+                calc ((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat) *
+                      ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat)
+                    = (((divIfNe1I64 mxS rem).toInt : Rat) * (rem.toNat : Rat)) *
+                      (((absInt64ToUInt64 my).toNat : Rat) * (mul.toNat : Rat)) * (my.toInt : Rat) := by grind
+                  _ = (mxS.toInt : Rat) * ((10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat)) * (my.toInt : Rat) := by rw [h1, h3]
+                  _ = ((mxS.toInt : Rat) * (my.toInt : Rat)) * (10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat) := by grind
+                  _ = (mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int) * ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat) := by
+                      have hmy_sq : (mxS.toInt : Rat) * (my.toInt : Rat) = (mx.toInt : Rat) * ((absInt64ToUInt64 my).toNat : Rat) := by
+                        have hsq : (my.toInt : Rat) * (my.toInt : Rat) = ((absInt64ToUInt64 my).toNat : Rat) * ((absInt64ToUInt64 my).toNat : Rat) := by
+                          have : my.toInt * my.toInt = ((absInt64ToUInt64 my).toNat : Int) * ((absInt64ToUInt64 my).toNat : Int) := by
+                            rw [hmyAbs]; exact (Int.natAbs_mul_self).symm
+                          exact_mod_cast this
+                        have hmy_r_ne : (my.toInt : Rat) ≠ 0 := by exact_mod_cast hmy_ne0
+                        have h4 := congrArg (· * (my.toInt : Rat)) h2
+                        grind
+                      rw [hmy_sq]; grind
+              grind
+            push_cast
+            calc (((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat)) *
+                  (10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
+                  ((my.toInt : Rat) * (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt)
+                = (((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat)) *
+                  ((10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
+                   (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt) := by grind
+              _ = ((mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int)) *
+                  ((10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
+                   (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt) := by rw [hprod_rat]
+              _ = (mx.toInt : Rat) *
+                  ((10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
+                   (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt * (10 : Rat) ^ (shift.toNat : Int)) := by grind
+              _ = (mx.toInt : Rat) * ((10 : Rat) ^ ex.toInt * (10 : Rat) ^ ux.pow10.toInt) := by rw [h10e]
+              _ = (mx.toInt : Rat) * (10 : Rat) ^ ex.toInt * (10 : Rat) ^ ux.pow10.toInt := by grind
+          · cases h
         · split at h
-          · rename_i _ hle1000
-            have hux := ux.pow10_spec hcond.1
-            have huy := uy.pow10_spec hcond.2.1
-            have hmx1 : -(200000000 : Int) ≤ mx.toInt := by have := Int64.le_iff_toInt_le.mp hcond.2.2.1; rw [divMinM64_eq] at this; exact this
-            have hmx2 : mx.toInt ≤ 200000000 := by have := Int64.le_iff_toInt_le.mp hcond.2.2.2.1; rw [divMaxM64_eq] at this; exact this
-            have hmy1 : -(200000000 : Int) ≤ my.toInt := by have := Int64.le_iff_toInt_le.mp hcond.2.2.2.2.1; rw [divMinM64_eq] at this; exact this
-            have hmy2 : my.toInt ≤ 200000000 := by have := Int64.le_iff_toInt_le.mp hcond.2.2.2.2.2.1; rw [divMaxM64_eq] at this; exact this
-            have hmy_ne0 : my.toInt ≠ 0 := fun hz => hmy0 (Int64.toInt_inj.mp (by rw [hz, Decimal.i64Zero_eq]; decide))
-            have hmyAbs : (absInt64ToUInt64 my).toNat = my.toInt.natAbs := absInt64ToUInt64_toNat my (by omega)
-            have hmxAbs : (absInt64ToUInt64 mx).toNat = mx.toInt.natAbs := absInt64ToUInt64_toNat mx (by omega)
-            have hle1000' : (absInt64ToUInt64 my).toNat ≤ 1000 := by
-              have := UInt64.le_iff_toNat_le.mp hle1000; rw [u64Thousand_eq] at this; exact this
-            let p := splitSmallDen64 (absInt64ToUInt64 my)
-            let rem := p % 1024
-            let shift := (p / 1024) % 16
-            let mul := p / 16384
-            have hsd : (absInt64ToUInt64 my).toNat * mul.toNat = 10 ^ shift.toNat * rem.toNat ∧
-                0 < rem.toNat ∧ rem.toNat ≤ (absInt64ToUInt64 my).toNat ∧ shift.toNat ≤ 10 ∧ mul.toNat ≤ 9765625 :=
-              splitSmallDen64_spec (absInt64ToUInt64 my) (by omega) (by omega)
-            obtain ⟨hpow_eq, hrem_pos, hrem_le, hsh_le, hmul_le⟩ := hsd
-            split at h
-            · rename_i hdiv_cond
-              simp only [Except.ok.injEq] at h; subst h
-              let mxS : Int64 := if my < Decimal.i64Zero then -mx else mx
-              have hmxS_eq : mxS.toInt * (absInt64ToUInt64 my).toNat = mx.toInt * my.toInt ∧
-                  -200000000 ≤ mxS.toInt ∧ mxS.toInt ≤ 200000000 ∧ mxS.toInt.natAbs = mx.toInt.natAbs := by
-                dsimp only [mxS]; split
-                · rename_i hlt
-                  have hlt0 : my.toInt < 0 := Int64.lt_iff_toInt_lt.mp hlt
-                  have hnm : (-mx).toInt = -mx.toInt := by rw [Int64.toInt_neg]; exact bmod64_eq (by omega) (by omega)
-                  have hmya : ((absInt64ToUInt64 my).toNat : Int) = -my.toInt := by omega
-                  rw [hnm, hmya]; refine ⟨by grind, by omega, by omega, by omega⟩
-                · rename_i hge
-                  have hge0 : 0 ≤ my.toInt := by
-                    have := mt Int64.lt_iff_toInt_lt.mpr hge; rw [Decimal.i64Zero_eq, Int64.toInt_zero] at this; omega
-                  have hmya : ((absInt64ToUInt64 my).toNat : Int) = my.toInt := by omega
-                  rw [hmya]; refine ⟨by grind, by omega, by omega, by omega⟩
-              have hdvd : rem.toNat ∣ mxS.toInt.natAbs := by
-                simp only [Bool.or_eq_true, beq_iff_eq] at hdiv_cond
-                rcases hdiv_cond with h1 | hmod
-                · have : rem.toNat = 1 := by dsimp only [rem, p]; rw [h1]; decide
-                  rw [this]; exact Nat.one_dvd _
-                · have hmod' : (absInt64ToUInt64 mx % rem).toNat = 0 := by
-                    dsimp only [rem, p]; rw [hmod]; decide
-                  rw [UInt64.toNat_mod, hmxAbs, ← hmxS_eq.2.2.2] at hmod'
-                  exact Nat.dvd_of_mod_eq_zero hmod'
-              have hmx'_div : (divIfNe1I64 mxS rem).toInt * (rem.toNat : Int) = mxS.toInt ∧
-                  -200000000 ≤ (divIfNe1I64 mxS rem).toInt ∧ (divIfNe1I64 mxS rem).toInt ≤ 200000000 := by
-                dsimp only [divIfNe1I64]; split
-                · rename_i hr1
-                  have : rem.toNat = 1 := by rw [beq_iff_eq.mp hr1]; decide
-                  rw [this]; omega
-                · have hr64 : rem.toInt64 = Int64.ofInt (rem.toNat : Int) := by
-                    apply Int64.toInt_inj.mp
-                    rw [uint64_toInt64_toInt rem (by omega), Int64.toInt_ofInt]
-                    exact (bmod64_eq (by omega) (by omega)).symm
-                  rw [hr64]
-                  exact int64_div_exact mxS rem.toNat hrem_pos (by omega) ⟨hmxS_eq.2.1, hmxS_eq.2.2.1⟩ hdvd
-              have hmul64 : mul.toInt64.toInt = (mul.toNat : Int) := uint64_toInt64_toInt mul (by omega)
-              have hprod_b := Decimal.mul_bound_2e9
-                (show -(2000000000 : Int) ≤ (divIfNe1I64 mxS rem).toInt ∧ (divIfNe1I64 mxS rem).toInt ≤ 2000000000 by omega)
-                (show -(2000000000 : Int) ≤ (mul.toNat : Int) ∧ (mul.toNat : Int) ≤ 2000000000 by omega)
-              have hnum : (divIfNe1I64 mxS rem * mul.toInt64).toInt = (divIfNe1I64 mxS rem).toInt * (mul.toNat : Int) := by
-                rw [Int64.toInt_mul, hmul64]; exact bmod64_eq (by omega) (by omega)
-              rw [Decimal.val_make, hnum]
-              simp only [value, unit, amount, Decimal.val, Decimal.mantissa, Decimal.exp, hux.1, huy.1]
-              have hpow_rat : ((absInt64ToUInt64 my).toNat : Rat) * (mul.toNat : Rat) = (10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat) := by
-                have h1 : (((absInt64ToUInt64 my).toNat * mul.toNat : Nat) : Rat) = ((10 ^ shift.toNat * rem.toNat : Nat) : Rat) := by exact_mod_cast hpow_eq
-                push_cast at h1; rw [← Rat.zpow_natCast] at h1; exact h1
-              have hmxS_rat : (mxS.toInt : Rat) * ((absInt64ToUInt64 my).toNat : Rat) = (mx.toInt : Rat) * (my.toInt : Rat) := by
-                exact_mod_cast hmxS_eq.1
-              have hmx'_rat : ((divIfNe1I64 mxS rem).toInt : Rat) * (rem.toNat : Rat) = (mxS.toInt : Rat) := by
-                exact_mod_cast hmx'_div.1
-              have h10e : (10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
-                  (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt * (10 : Rat) ^ (shift.toNat : Int) =
-                  (10 : Rat) ^ ex.toInt * (10 : Rat) ^ ux.pow10.toInt := by
-                rw [← ten_zpow_add, ← ten_zpow_add, ← ten_zpow_add, ← ten_zpow_add]; congr 1; omega
-              have hmya_ne : ((absInt64ToUInt64 my).toNat : Rat) ≠ 0 := by exact_mod_cast (show (absInt64ToUInt64 my).toNat ≠ 0 by omega)
-              have hrem_ne : (rem.toNat : Rat) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt hrem_pos)
-              have h10sh_ne : (10 : Rat) ^ (shift.toNat : Int) ≠ 0 := Rat.ne_of_gt (Rat.zpow_pos (by decide : (0 : Rat) < 10))
-              have hprod_rat : ((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat) =
-                  (mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int) := by
-                have hmul1 : ((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat) *
-                    ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat) =
-                    (mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int) *
-                    ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat) := by
-                  have h1 : ((divIfNe1I64 mxS rem).toInt : Rat) * (rem.toNat : Rat) = (mxS.toInt : Rat) := hmx'_rat
-                  have h2 : (mxS.toInt : Rat) * ((absInt64ToUInt64 my).toNat : Rat) = (mx.toInt : Rat) * (my.toInt : Rat) := hmxS_rat
-                  have h3 : ((absInt64ToUInt64 my).toNat : Rat) * (mul.toNat : Rat) = (10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat) := hpow_rat
-                  calc ((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat) *
-                        ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat)
-                      = (((divIfNe1I64 mxS rem).toInt : Rat) * (rem.toNat : Rat)) *
-                        (((absInt64ToUInt64 my).toNat : Rat) * (mul.toNat : Rat)) * (my.toInt : Rat) := by grind
-                    _ = (mxS.toInt : Rat) * ((10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat)) * (my.toInt : Rat) := by rw [h1, h3]
-                    _ = ((mxS.toInt : Rat) * (my.toInt : Rat)) * (10 : Rat) ^ (shift.toNat : Int) * (rem.toNat : Rat) := by grind
-                    _ = (mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int) * ((absInt64ToUInt64 my).toNat : Rat) * (rem.toNat : Rat) := by
-                        have hmy_sq : (mxS.toInt : Rat) * (my.toInt : Rat) = (mx.toInt : Rat) * ((absInt64ToUInt64 my).toNat : Rat) := by
-                          have hsq : (my.toInt : Rat) * (my.toInt : Rat) = ((absInt64ToUInt64 my).toNat : Rat) * ((absInt64ToUInt64 my).toNat : Rat) := by
-                            have : my.toInt * my.toInt = ((absInt64ToUInt64 my).toNat : Int) * ((absInt64ToUInt64 my).toNat : Int) := by
-                              rw [hmyAbs]; exact (Int.natAbs_mul_self).symm
-                            exact_mod_cast this
-                          have hmy_r_ne : (my.toInt : Rat) ≠ 0 := by exact_mod_cast hmy_ne0
-                          have h4 := congrArg (· * (my.toInt : Rat)) h2
-                          grind
-                        rw [hmy_sq]; grind
-                grind
-              push_cast
-              calc (((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat)) *
-                    (10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
-                    ((my.toInt : Rat) * (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt)
-                  = (((divIfNe1I64 mxS rem).toInt : Rat) * (mul.toNat : Rat) * (my.toInt : Rat)) *
-                    ((10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
-                     (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt) := by grind
-                _ = ((mx.toInt : Rat) * (10 : Rat) ^ (shift.toNat : Int)) *
-                    ((10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
-                     (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt) := by rw [hprod_rat]
-                _ = (mx.toInt : Rat) *
-                    ((10 : Rat) ^ (ex.toInt - ey.toInt + (ux.pow10.toInt - uy.pow10.toInt) - (shift.toNat : Int)) *
-                     (10 : Rat) ^ ey.toInt * (10 : Rat) ^ uy.pow10.toInt * (10 : Rat) ^ (shift.toNat : Int)) := by grind
-                _ = (mx.toInt : Rat) * ((10 : Rat) ^ ex.toInt * (10 : Rat) ^ ux.pow10.toInt) := by rw [h10e]
-                _ = (mx.toInt : Rat) * (10 : Rat) ^ ex.toInt * (10 : Rat) ^ ux.pow10.toInt := by grind
-            · cases h
+          · cases h
           · have hr := Decimal.ofRat_ok_val h; rw [hr]; grind
       · have hr := Decimal.ofRat_ok_val h; rw [hr]; grind
   | .mkSmall .., .mkBig .. | .mkBig .., .mkSmall .. | .mkBig .., .mkBig .. =>

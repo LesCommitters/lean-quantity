@@ -148,7 +148,7 @@ private theorem admits_of_sameLowest {s1 s2 : Scale k} {v : Rat}
 
 /-- **Converts to another scale**, exactly: `nonTerminating` when the offset has no decimal amount there,
 `outOfDomain` below the other scale's lowest. -/
-def convert (p : Point k) (s : Scale k) : Outcome (Point k) :=
+def convert (p : @& Point k) (s : @& Scale k) : Outcome (Point k) :=
   if hlow : sameLowest s p.scale = true then
     if s.origin.unit == s.unit.1 then
       match hconv : p.absolute.convert s.unit with
